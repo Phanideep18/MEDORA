@@ -1,0 +1,212 @@
+package com.medora.app;
+
+import com.medora.app.data.InMemoryDoseOutcomeRepository;
+import com.medora.app.domain.AdherenceCalculator;
+import com.medora.app.domain.AdherenceSummary;
+import com.medora.app.domain.DoseOccurrence;
+import com.medora.app.domain.DoseStatus;
+import com.medora.app.domain.DoseOutcomeMergePolicy;
+import com.medora.app.domain.DailyMedicationSchedule;
+import com.medora.app.domain.MedicationScheduleEngine;
+import com.medora.app.domain.ReminderState;
+import com.medora.app.domain.ReminderStatusMessage;
+import com.medora.app.domain.SummaryComparison;
+import com.medora.app.domain.StockEstimateCalculator;
+import com.medora.app.domain.NonNegativeQuantityParser;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Dependency-free deterministic test runner, so core tests run without downloaded test libraries. */
+public final class CoreTestSuite {
+    private static int passed;
+    private static final Instant START = Instant.parse("2026-11-01T00:00:00Z");
+    private static final Instant END = Instant.parse("2026-12-01T00:00:00Z");
+    private static final Instant NOW = Instant.parse("2026-11-27T00:00:00Z");
+
+    public static void main(String[] args) {
+        run("60/10/30 example", CoreTestSuite::example);
+        run("no outcomes and all unconfirmed", CoreTestSuite::unknownOutcomes);
+        run("future doses excluded", CoreTestSuite::futureExcluded);
+        run("retrospective timestamps retained", CoreTestSuite::retrospectiveTimestamp);
+        run("period with no due doses", CoreTestSuite::noDue);
+        run("duplicate dose outcome rejected", CoreTestSuite::duplicateRejected);
+        run("schedule edit preserves historical record", CoreTestSuite::historyPreserved);
+        run("snooze does not change outcome", CoreTestSuite::snoozeSeparate);
+        run("daily occurrence identity is stable and local-time based", CoreTestSuite::stableScheduleIdentity);
+        run("period comparison requires equal duration and eligible dose counts", CoreTestSuite::comparablePeriods);
+        run("period comparison rejects empty and unrecorded periods", CoreTestSuite::incomparablePeriods);
+        run("reminder status explains both permission states", CoreTestSuite::reminderStatusMessages);
+        run("stock estimate subtracts only reported taken doses after its baseline", CoreTestSuite::stockEstimate);
+        run("cloud merge keeps recorded reports over unconfirmed copies", CoreTestSuite::cloudOutcomeMerge);
+        run("stock quantities reject negative, malformed, and overflow input", CoreTestSuite::quantityParsing);
+        System.out.println("Core tests passed: " + passed + "/15");
+    }
+
+    private static void run(String name, Runnable test) {
+        try { test.run(); passed++; System.out.println("PASS: " + name); }
+        catch (Throwable failure) { System.err.println("FAIL: " + name + " - " + failure); System.exit(1); }
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+    private static void eq(Object expected, Object actual) {
+        check(expected == null ? actual == null : expected.equals(actual), "expected " + expected + ", got " + actual);
+    }
+    private static DoseOccurrence dose(int id, int day, DoseStatus status, int recordedDay) {
+        Instant scheduled = Instant.parse(String.format("2026-11-%02dT08:00:00Z", day));
+        Instant recorded = recordedDay < 0 ? null : Instant.parse(String.format("2026-11-%02dT09:00:00Z", recordedDay));
+        return new DoseOccurrence("occ-" + id, "med-1", scheduled, recorded, status);
+    }
+
+    private static void example() {
+        List<DoseOccurrence> doses = new ArrayList<>();
+        for (int i = 1; i <= 60; i++) doses.add(dose(i, 1, DoseStatus.TAKEN, 1));
+        for (int i = 61; i <= 70; i++) doses.add(dose(i, 2, DoseStatus.MARKED_NOT_TAKEN, 2));
+        for (int i = 71; i <= 100; i++) doses.add(dose(i, 3, DoseStatus.UNCONFIRMED, -1));
+        AdherenceSummary s = AdherenceCalculator.summarize(doses, START, END, NOW);
+        check(Math.abs(s.reportedTakingRatePercent().getAsDouble() - 85.7142857) < 0.00001, "reported rate");
+        eq(70.0, s.recordingCoveragePercent().getAsDouble()); eq(30, s.getUnconfirmed());
+    }
+    private static void unknownOutcomes() {
+        AdherenceSummary empty = AdherenceCalculator.summarize(List.of(), START, END, NOW);
+        check(!empty.reportedTakingRatePercent().isPresent(), "empty outcomes must not be 0%");
+        AdherenceSummary unknown = AdherenceCalculator.summarize(List.of(dose(1, 1, DoseStatus.UNCONFIRMED, -1)), START, END, NOW);
+        check(!unknown.reportedTakingRatePercent().isPresent(), "all unknown has no reported rate");
+        eq(0.0, unknown.recordingCoveragePercent().getAsDouble()); eq(1, unknown.getUnconfirmed());
+    }
+    private static void futureExcluded() {
+        AdherenceSummary s = AdherenceCalculator.summarize(List.of(dose(1, 26, DoseStatus.UNCONFIRMED, -1), dose(2, 28, DoseStatus.TAKEN, 26)), START, END, NOW);
+        eq(1, s.getEligibleDue()); eq(1, s.getUnconfirmed());
+    }
+    private static void retrospectiveTimestamp() {
+        DoseOccurrence d = dose(1, 10, DoseStatus.TAKEN, 25);
+        eq(Instant.parse("2026-11-10T08:00:00Z"), d.getScheduledAt());
+        eq(Instant.parse("2026-11-25T09:00:00Z"), d.getRecordedAt());
+        eq(1, AdherenceCalculator.summarize(List.of(d), START, END, NOW).getTaken());
+    }
+    private static void noDue() {
+        AdherenceSummary s = AdherenceCalculator.summarize(List.of(), START, END, NOW);
+        check(!s.hasScheduledDoses(), "no scheduled doses"); check(!s.recordingCoveragePercent().isPresent(), "no coverage without due doses");
+    }
+    private static void duplicateRejected() {
+        InMemoryDoseOutcomeRepository repo = new InMemoryDoseOutcomeRepository();
+        Instant at = Instant.parse("2026-11-10T08:00:00Z");
+        repo.insert(new DoseOccurrence("id", "med", at, null, DoseStatus.UNCONFIRMED));
+        repo.recordOutcome("id", DoseStatus.TAKEN, at.plusSeconds(60));
+        try { repo.recordOutcome("id", DoseStatus.MARKED_NOT_TAKEN, at.plusSeconds(120)); throw new AssertionError("duplicate accepted"); }
+        catch (IllegalStateException expected) { }
+    }
+    private static void historyPreserved() {
+        InMemoryDoseOutcomeRepository repo = new InMemoryDoseOutcomeRepository();
+        Instant at = Instant.parse("2026-11-10T08:00:00Z");
+        repo.insert(new DoseOccurrence("old", "med", at, at, DoseStatus.TAKEN));
+        repo.insert(new DoseOccurrence("new", "med", at.plusSeconds(86400), null, DoseStatus.UNCONFIRMED));
+        eq(at, repo.findByOccurrenceId("old").getScheduledAt()); eq(DoseStatus.TAKEN, repo.findByOccurrenceId("old").getStatus());
+        eq(2, repo.snapshot().size());
+    }
+    private static void snoozeSeparate() {
+        InMemoryDoseOutcomeRepository repo = new InMemoryDoseOutcomeRepository();
+        Instant at = Instant.parse("2026-11-10T08:00:00Z");
+        repo.insert(new DoseOccurrence("id", "med", at, null, DoseStatus.UNCONFIRMED));
+        new ReminderState("id", at.plusSeconds(900));
+        eq(DoseStatus.UNCONFIRMED, repo.findByOccurrenceId("id").getStatus());
+    }
+    private static void stableScheduleIdentity() {
+        DailyMedicationSchedule schedule = new DailyMedicationSchedule("schedule-a", "med", java.time.LocalTime.of(8, 0),
+                java.time.LocalDate.parse("2026-11-01"), null);
+        java.time.LocalDate day = java.time.LocalDate.parse("2026-11-10");
+        var utc = MedicationScheduleEngine.generate(schedule, day, day, java.time.ZoneId.of("UTC")).get(0);
+        var india = MedicationScheduleEngine.generate(schedule, day, day, java.time.ZoneId.of("Asia/Kolkata")).get(0);
+        eq(utc.getOccurrenceId(), india.getOccurrenceId());
+        eq(Instant.parse("2026-11-10T02:30:00Z"), india.getScheduledAt());
+        eq(10, MedicationScheduleEngine.generate(schedule, java.time.LocalDate.parse("2026-11-01"), day, java.time.ZoneId.of("UTC")).size());
+        DailyMedicationSchedule edited = new DailyMedicationSchedule("schedule-b", "med", java.time.LocalTime.of(9, 0), day, null);
+        var revised = MedicationScheduleEngine.generate(edited, day, day, java.time.ZoneId.of("UTC")).get(0);
+        check(!utc.getOccurrenceId().equals(revised.getOccurrenceId()), "edited schedule gets new occurrence identity");
+    }
+
+    private static void comparablePeriods() {
+        AdherenceSummary current = new AdherenceSummary(6, 2, 2, 10);
+        AdherenceSummary previous = new AdherenceSummary(5, 3, 2, 10);
+        check(SummaryComparison.areComparable(current, 7, previous, 7), "matching periods should compare");
+        check(!SummaryComparison.areComparable(current, 30, previous, 7), "different duration must not compare");
+        check(!SummaryComparison.areComparable(current, 7, new AdherenceSummary(5, 3, 1, 9), 7), "different due counts must not compare");
+    }
+
+    private static void incomparablePeriods() {
+        AdherenceSummary current = new AdherenceSummary(0, 0, 0, 0);
+        AdherenceSummary previous = new AdherenceSummary(0, 0, 0, 0);
+        check(!SummaryComparison.areComparable(current, 7, previous, 7), "periods without doses must not compare");
+        check(!SummaryComparison.areComparable(new AdherenceSummary(0, 0, 5, 5), 7,
+                new AdherenceSummary(0, 0, 5, 5), 7), "periods without recorded outcomes must not compare");
+    }
+
+    private static void reminderStatusMessages() {
+        String ready = ReminderStatusMessage.forPermissions(true, true);
+        check(ready.contains("Reminders are ready"), "both permissions granted should say reminders are ready");
+
+        String exactOnly = ReminderStatusMessage.forPermissions(true, false);
+        check(exactOnly.contains("Exact alarm access is on"), "exact access should be reported as on");
+        check(exactOnly.contains("notifications are off"), "denied notifications should be reported");
+        check(!exactOnly.contains("may arrive later"), "do not imply inexact timing when exact access is on");
+
+        String notificationsOnly = ReminderStatusMessage.forPermissions(false, true);
+        check(notificationsOnly.contains("Notifications are on"), "enabled notifications should be reported");
+        check(notificationsOnly.contains("may arrive later"), "missing exact access should explain delayed timing");
+
+        String neither = ReminderStatusMessage.forPermissions(false, false);
+        check(neither.contains("Notifications are off"), "denied notifications should be reported");
+        check(neither.contains("may arrive later"), "missing exact access should explain delayed timing");
+        check(neither.contains("Alarms & reminders access"), "missing exact access should include the settings path");
+    }
+
+    private static void stockEstimate() {
+        Instant baseline = Instant.parse("2026-11-20T00:00:00Z");
+        Instant now = Instant.parse("2026-11-27T00:00:00Z");
+        List<DoseOccurrence> records = List.of(
+                new DoseOccurrence("before", "med-1", Instant.parse("2026-11-19T08:00:00Z"),
+                        Instant.parse("2026-11-19T08:01:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("taken-1", "med-1", Instant.parse("2026-11-20T08:00:00Z"),
+                        Instant.parse("2026-11-20T08:01:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("not-taken", "med-1", Instant.parse("2026-11-21T08:00:00Z"),
+                        Instant.parse("2026-11-21T08:01:00Z"), DoseStatus.MARKED_NOT_TAKEN),
+                new DoseOccurrence("unknown", "med-1", Instant.parse("2026-11-22T08:00:00Z"),
+                        null, DoseStatus.UNCONFIRMED),
+                new DoseOccurrence("taken-2", "med-1", Instant.parse("2026-11-23T08:00:00Z"),
+                        Instant.parse("2026-11-25T09:00:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("future", "med-1", Instant.parse("2026-11-28T08:00:00Z"),
+                        Instant.parse("2026-11-26T09:00:00Z"), DoseStatus.TAKEN));
+        eq(6, StockEstimateCalculator.estimateRemaining(10, 2, baseline, now, records).getAsInt());
+        check(!StockEstimateCalculator.estimateRemaining(10, null, baseline, now, records).isPresent(),
+                "no dose quantity must not imply a stock estimate");
+    }
+
+    private static void cloudOutcomeMerge() {
+        Instant earlier = Instant.parse("2026-01-01T08:00:00Z");
+        Instant later = Instant.parse("2026-01-01T09:00:00Z");
+        DoseOutcomeMergePolicy.Decision recordedWins = DoseOutcomeMergePolicy.choose(
+                DoseStatus.TAKEN, earlier, DoseStatus.UNCONFIRMED, null);
+        eq(DoseStatus.TAKEN, recordedWins.getStatus());
+        DoseOutcomeMergePolicy.Decision newerReportWins = DoseOutcomeMergePolicy.choose(
+                DoseStatus.MARKED_NOT_TAKEN, earlier, DoseStatus.TAKEN, later);
+        eq(DoseStatus.TAKEN, newerReportWins.getStatus());
+        check(newerReportWins.prefersRemote(), "later explicit report should win across devices");
+        DoseOutcomeMergePolicy.Decision localWinsTie = DoseOutcomeMergePolicy.choose(
+                DoseStatus.TAKEN, later, DoseStatus.MARKED_NOT_TAKEN, later);
+        eq(DoseStatus.TAKEN, localWinsTie.getStatus());
+        check(!DoseOutcomeMergePolicy.choose(DoseStatus.UNCONFIRMED, null,
+                DoseStatus.UNCONFIRMED, null).getStatus().equals(DoseStatus.MARKED_NOT_TAKEN),
+                "merge must not invent a missed outcome");
+    }
+
+    private static void quantityParsing() {
+        eq(0, NonNegativeQuantityParser.parse("0").getAsInt());
+        eq(42, NonNegativeQuantityParser.parse(" 42 ").getAsInt());
+        check(!NonNegativeQuantityParser.parse("-4").isPresent(), "negative quantities must be rejected");
+        check(!NonNegativeQuantityParser.parse("1.5").isPresent(), "fractional quantities must be rejected");
+        check(!NonNegativeQuantityParser.parse("999999999999999").isPresent(), "overflow quantities must be rejected");
+        check(!NonNegativeQuantityParser.parse(" ").isPresent(), "blank quantity is optional/absent");
+    }
+}

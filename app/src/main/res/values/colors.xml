@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="medora_deep_teal">#123B38</color>
+    <color name="medora_teal">#2E6F64</color>
+    <color name="medora_sage">#DCECE3</color>
+    <color name="medora_canvas">#F7F8F3</color>
+    <color name="medora_amber">#E6B767</color>
+    <color name="medora_success">#418064</color>
+    <color name="medora_alert">#B65C54</color>
+    <color name="medora_ink">#213936</color>
+    <color name="medora_muted">#63736F</color>
+    <color name="medora_white">#FFFFFF</color>
+    <color name="medora_line">#E5E9E3</color>
+    <color name="medora_lilac">#EEE9F6</color>
+</resources>

@@ -1,0 +1,30 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isVerifiedOwner(userId) {
+      return request.auth != null
+          && request.auth.uid == userId
+          && request.auth.token.email_verified == true;
+    }
+
+    // Private owner backup only. Caregiver access must be added through a trusted backend.
+    match /users/{userId}/medications/{documentId} {
+      allow read, create, update: if isVerifiedOwner(userId);
+      allow delete: if false;
+    }
+    match /users/{userId}/schedules/{documentId} {
+      allow read, create, update: if isVerifiedOwner(userId);
+      allow delete: if false;
+    }
+    match /users/{userId}/occurrences/{documentId} {
+      allow read, create, update: if isVerifiedOwner(userId);
+      allow delete: if false;
+    }
+
+    // Deny every path that is not explicitly owned above.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

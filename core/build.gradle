@@ -1,0 +1,24 @@
+plugins { id 'java-library' }
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+def verificationClasses = layout.buildDirectory.dir('verification-classes')
+
+tasks.register('compileCoreVerification', JavaExec) {
+    outputs.dir(verificationClasses)
+    doFirst { verificationClasses.get().asFile.mkdirs() }
+    classpath = files()
+    mainClass = 'com.sun.tools.javac.Main'
+    args '--release', '17', '-encoding', 'UTF-8', '-d', verificationClasses.get().asFile.absolutePath
+    args fileTree('src/main/java').matching { include '**/*.java' }.files.collect { it.absolutePath }
+    args fileTree('src/test/java').matching { include '**/*.java' }.files.collect { it.absolutePath }
+}
+
+tasks.register('verifyCore', JavaExec) {
+    dependsOn tasks.named('compileCoreVerification')
+    classpath = files(verificationClasses)
+    mainClass = 'com.medora.app.CoreTestSuite'
+}
