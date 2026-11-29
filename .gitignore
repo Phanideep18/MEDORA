@@ -3,3 +3,14 @@
 local.properties
 .idea/
 *.iml
+
+# Firebase configuration
+app/google-services.json
+
+# Firebase debug logs
+firebase-debug.log
+firebase-debug.*.log
+
+# Compiled Java files
+*.class
+core/bin/
