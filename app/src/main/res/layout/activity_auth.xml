@@ -3,7 +3,7 @@
     android:id="@+id/auth_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/medora_canvas"
+    android:background="@color/medora_cream"
     android:fillViewport="true"
     android:scrollbars="vertical">
 
@@ -12,78 +12,69 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingStart="22dp"
-        android:paddingTop="24dp"
-        android:paddingEnd="22dp"
+        android:paddingStart="20dp"
+        android:paddingTop="18dp"
+        android:paddingEnd="20dp"
         android:paddingBottom="28dp">
 
-        <!-- Brand header -->
+        <!-- Brand row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="18dp">
+            android:paddingBottom="14dp">
 
-            <FrameLayout
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:background="@drawable/bg_medora_card">
+            <ImageView
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_medora_mark" />
 
-                <ImageView
-                    android:layout_width="34dp"
-                    android:layout_height="34dp"
-                    android:layout_gravity="center"
-                    android:contentDescription="@null"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_medora_mark" />
-            </FrameLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="14dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.14"
-                    android:text="@string/auth_brand_eyebrow"
-                    android:textColor="@color/medora_teal"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/loading_tagline"
-                    android:textColor="@color/medora_muted"
-                    android:textSize="13sp" />
-            </LinearLayout>
+                android:layout_marginStart="10dp"
+                android:letterSpacing="0.16"
+                android:text="@string/auth_brand_eyebrow"
+                android:textColor="@color/medora_deep_forest"
+                android:textSize="14sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Dynamic headline -->
+        <!-- Tasteful organic botanical hero illustration -->
+        <ImageView
+            android:layout_width="match_parent"
+            android:layout_height="112dp"
+            android:layout_marginBottom="16dp"
+            android:contentDescription="@null"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ill_medora_welcome" />
+
+        <!-- Human, welcoming hero copy -->
         <TextView
-            android:id="@+id/auth_headline"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:paddingBottom="6dp"
-            android:text="@string/auth_sign_in_title"
-            android:textColor="@color/medora_deep_teal"
-            android:textSize="28sp"
+            android:text="@string/auth_hero_title"
+            android:textColor="@color/medora_deep_forest"
+            android:textSize="24sp"
             android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/auth_subtitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:lineSpacingExtra="3dp"
+            android:gravity="center"
             android:paddingBottom="18dp"
-            android:text="@string/auth_sign_in_subtitle"
-            android:textColor="@color/medora_muted"
-            android:textSize="15sp" />
+            android:text="@string/auth_hero_subtitle"
+            android:textColor="@color/medora_text_secondary"
+            android:textSize="14sp" />
 
         <!-- Mode switcher (Sign in / Create account) -->
         <LinearLayout
@@ -101,11 +92,11 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:background="@drawable/bg_segmented_active"
-                android:minHeight="48dp"
+                android:minHeight="46dp"
                 android:stateListAnimator="@null"
                 android:text="@string/auth_tab_sign_in"
                 android:textAllCaps="false"
-                android:textColor="@color/medora_deep_teal"
+                android:textColor="@color/medora_deep_forest"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -116,11 +107,11 @@
                 android:layout_marginStart="4dp"
                 android:layout_weight="1"
                 android:background="@android:color/transparent"
-                android:minHeight="48dp"
+                android:minHeight="46dp"
                 android:stateListAnimator="@null"
                 android:text="@string/auth_tab_create_account"
                 android:textAllCaps="false"
-                android:textColor="@color/medora_muted"
+                android:textColor="@color/medora_text_secondary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -143,8 +134,8 @@
                 android:layout_height="wrap_content"
                 android:paddingBottom="4dp"
                 android:text="@string/auth_error_title"
-                android:textColor="@color/medora_alert"
-                android:textSize="15sp"
+                android:textColor="@color/medora_error"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -152,19 +143,38 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:lineSpacingExtra="2dp"
-                android:textColor="@color/medora_ink"
+                android:textColor="@color/medora_text_primary"
                 android:textSize="14sp" />
         </LinearLayout>
 
-        <!-- Main authentication card -->
+        <!-- Main authentication surface -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="14dp"
             android:background="@drawable/bg_medora_card"
-            android:elevation="1dp"
+            android:elevation="2dp"
             android:orientation="vertical"
-            android:padding="18dp">
+            android:padding="20dp">
+
+            <TextView
+                android:id="@+id/auth_headline"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="2dp"
+                android:text="@string/auth_sign_in_title"
+                android:textColor="@color/medora_deep_forest"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/auth_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="16dp"
+                android:text="@string/auth_sign_in_subtitle"
+                android:textColor="@color/medora_text_secondary"
+                android:textSize="14sp" />
 
             <!-- Optional Name field (Create account only) -->
             <LinearLayout
@@ -182,8 +192,8 @@
                     android:labelFor="@+id/auth_name_input"
                     android:paddingBottom="6dp"
                     android:text="@string/auth_label_name"
-                    android:textColor="@color/medora_ink"
-                    android:textSize="15sp"
+                    android:textColor="@color/medora_text_primary"
+                    android:textSize="14sp"
                     android:textStyle="bold" />
 
                 <EditText
@@ -195,14 +205,14 @@
                     android:hint="@string/auth_hint_name"
                     android:imeOptions="actionNext"
                     android:inputType="textPersonName|textCapWords"
-                    android:minHeight="52dp"
+                    android:minHeight="50dp"
                     android:paddingStart="14dp"
                     android:paddingTop="10dp"
                     android:paddingEnd="14dp"
                     android:paddingBottom="10dp"
                     android:singleLine="true"
-                    android:textColor="@color/medora_ink"
-                    android:textColorHint="@color/medora_muted"
+                    android:textColor="@color/medora_text_primary"
+                    android:textColorHint="@color/medora_text_muted"
                     android:textSize="16sp" />
             </LinearLayout>
 
@@ -214,8 +224,8 @@
                 android:labelFor="@+id/auth_email_input"
                 android:paddingBottom="6dp"
                 android:text="@string/auth_label_email"
-                android:textColor="@color/medora_ink"
-                android:textSize="15sp"
+                android:textColor="@color/medora_text_primary"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <EditText
@@ -228,14 +238,14 @@
                 android:hint="@string/auth_hint_email"
                 android:imeOptions="actionNext"
                 android:inputType="textEmailAddress"
-                android:minHeight="52dp"
+                android:minHeight="50dp"
                 android:paddingStart="14dp"
                 android:paddingTop="10dp"
                 android:paddingEnd="14dp"
                 android:paddingBottom="10dp"
                 android:singleLine="true"
-                android:textColor="@color/medora_ink"
-                android:textColorHint="@color/medora_muted"
+                android:textColor="@color/medora_text_primary"
+                android:textColorHint="@color/medora_text_muted"
                 android:textSize="16sp" />
 
             <!-- Password field + toggle -->
@@ -246,8 +256,8 @@
                 android:labelFor="@+id/auth_password_input"
                 android:paddingBottom="6dp"
                 android:text="@string/auth_label_password"
-                android:textColor="@color/medora_ink"
-                android:textSize="15sp"
+                android:textColor="@color/medora_text_primary"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <LinearLayout
@@ -267,14 +277,14 @@
                     android:hint="@string/auth_hint_password"
                     android:imeOptions="actionDone"
                     android:inputType="textPassword"
-                    android:minHeight="52dp"
+                    android:minHeight="50dp"
                     android:paddingStart="14dp"
                     android:paddingTop="10dp"
                     android:paddingEnd="8dp"
                     android:paddingBottom="10dp"
                     android:singleLine="true"
-                    android:textColor="@color/medora_ink"
-                    android:textColorHint="@color/medora_muted"
+                    android:textColor="@color/medora_text_primary"
+                    android:textColorHint="@color/medora_text_muted"
                     android:textSize="16sp" />
 
                 <ImageButton
@@ -295,7 +305,7 @@
                 android:layout_height="wrap_content"
                 android:paddingTop="6dp"
                 android:text="@string/auth_password_helper"
-                android:textColor="@color/medora_muted"
+                android:textColor="@color/medora_text_muted"
                 android:textSize="13sp"
                 android:visibility="gone" />
 
@@ -315,8 +325,8 @@
                     android:labelFor="@+id/auth_confirm_input"
                     android:paddingBottom="6dp"
                     android:text="@string/auth_label_confirm_password"
-                    android:textColor="@color/medora_ink"
-                    android:textSize="15sp"
+                    android:textColor="@color/medora_text_primary"
+                    android:textSize="14sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
@@ -335,14 +345,14 @@
                         android:hint="@string/auth_hint_confirm_password"
                         android:imeOptions="actionDone"
                         android:inputType="textPassword"
-                        android:minHeight="52dp"
+                        android:minHeight="50dp"
                         android:paddingStart="14dp"
                         android:paddingTop="10dp"
                         android:paddingEnd="8dp"
                         android:paddingBottom="10dp"
                         android:singleLine="true"
-                        android:textColor="@color/medora_ink"
-                        android:textColorHint="@color/medora_muted"
+                        android:textColor="@color/medora_text_primary"
+                        android:textColorHint="@color/medora_text_muted"
                         android:textSize="16sp" />
 
                     <ImageButton
@@ -363,7 +373,7 @@
                 android:id="@+id/auth_forgot_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="4dp"
                 android:gravity="end"
                 android:orientation="horizontal">
 
@@ -374,11 +384,11 @@
                     android:background="@android:color/transparent"
                     android:minHeight="48dp"
                     android:paddingStart="8dp"
-                    android:paddingEnd="8dp"
+                    android:paddingEnd="4dp"
                     android:stateListAnimator="@null"
                     android:text="@string/auth_forgot_password"
                     android:textAllCaps="false"
-                    android:textColor="@color/medora_teal"
+                    android:textColor="@color/medora_forest_green"
                     android:textSize="14sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -388,7 +398,7 @@
                 android:id="@+id/auth_loading_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center"
                 android:orientation="horizontal"
                 android:visibility="gone">
@@ -396,9 +406,9 @@
                 <ProgressBar
                     android:id="@+id/auth_progress"
                     style="?android:attr/progressBarStyleSmall"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:indeterminateTint="@color/medora_teal" />
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:indeterminateTint="@color/medora_forest_green" />
 
                 <TextView
                     android:id="@+id/auth_loading_label"
@@ -406,7 +416,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
                     android:text="@string/auth_busy_sign_in"
-                    android:textColor="@color/medora_teal"
+                    android:textColor="@color/medora_forest_green"
                     android:textSize="14sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -416,13 +426,13 @@
                 android:id="@+id/auth_submit_button"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="10dp"
                 android:background="@drawable/bg_button_primary"
-                android:minHeight="54dp"
+                android:minHeight="52dp"
                 android:stateListAnimator="@null"
                 android:text="@string/auth_action_sign_in"
                 android:textAllCaps="false"
-                android:textColor="@color/medora_white"
+                android:textColor="@color/medora_surface"
                 android:textSize="16sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -432,42 +442,28 @@
             android:id="@+id/auth_switch_mode_button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
+            android:layout_marginBottom="16dp"
             android:background="@drawable/bg_button_secondary"
-            android:minHeight="50dp"
+            android:minHeight="48dp"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
             android:stateListAnimator="@null"
             android:text="@string/auth_switch_to_create"
             android:textAllCaps="false"
-            android:textColor="@color/medora_deep_teal"
-            android:textSize="15sp"
+            android:textColor="@color/medora_deep_forest"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
-        <!-- Privacy / verification note -->
-        <LinearLayout
+        <!-- Subtle footer note (whitespace + typography rather than heavy extra card) -->
+        <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_status_info"
-            android:orientation="vertical"
-            android:padding="16dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingBottom="4dp"
-                android:text="@string/auth_privacy_title"
-                android:textColor="@color/medora_deep_teal"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:lineSpacingExtra="2dp"
-                android:text="@string/auth_privacy_body"
-                android:textColor="@color/medora_ink"
-                android:textSize="13sp" />
-        </LinearLayout>
+            android:gravity="center"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/auth_privacy_body"
+            android:textColor="@color/medora_text_muted"
+            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

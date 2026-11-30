@@ -1,21 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="MedoraTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">@color/medora_teal</item>
-        <item name="android:statusBarColor">@color/medora_canvas</item>
-        <item name="android:navigationBarColor">@color/medora_canvas</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">@color/medora_forest_green</item>
+        <item name="android:colorPrimary">@color/medora_forest_green</item>
+        <item name="android:colorPrimaryDark">@color/medora_deep_forest</item>
+        <item name="android:statusBarColor">@color/medora_cream</item>
+        <item name="android:navigationBarColor">@color/medora_surface</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">@color/medora_canvas</item>
+        <item name="android:windowBackground">@color/medora_cream</item>
+        <item name="android:alertDialogTheme">@style/MedoraAlertDialog</item>
     </style>
 
     <style name="MedoraTheme.Loading" parent="MedoraTheme">
-        <item name="android:statusBarColor">@color/medora_deep_teal</item>
-        <item name="android:navigationBarColor">@color/medora_deep_teal_dark</item>
+        <item name="android:statusBarColor">@color/medora_cream</item>
+        <item name="android:navigationBarColor">@color/medora_cream</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">@color/medora_cream</item>
+    </style>
+
+    <style name="MedoraTheme.Alarm" parent="MedoraTheme">
+        <item name="android:statusBarColor">@color/medora_deep_forest</item>
+        <item name="android:navigationBarColor">@color/medora_deep_forest</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowBackground">@color/medora_deep_teal</item>
+        <item name="android:windowBackground">@color/medora_deep_forest</item>
+    </style>
+
+    <style name="MedoraAlertDialog" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/medora_forest_green</item>
+        <item name="android:colorPrimary">@color/medora_forest_green</item>
+        <item name="android:textColorPrimary">@color/medora_text_primary</item>
     </style>
 </resources>

@@ -3,7 +3,7 @@
     android:id="@+id/loading_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_loading_gradient"
+    android:background="@color/medora_cream"
     android:padding="28dp">
 
     <!-- Centered brand emblem & initialization progress -->
@@ -16,34 +16,34 @@
         android:orientation="vertical">
 
         <FrameLayout
-            android:layout_width="148dp"
-            android:layout_height="148dp"
-            android:layout_marginBottom="24dp">
+            android:layout_width="144dp"
+            android:layout_height="144dp"
+            android:layout_marginBottom="22dp">
 
             <View
                 android:id="@+id/loading_halo_outer"
-                android:layout_width="148dp"
-                android:layout_height="148dp"
+                android:layout_width="144dp"
+                android:layout_height="144dp"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_loading_halo" />
 
             <View
                 android:id="@+id/loading_halo_inner"
-                android:layout_width="116dp"
-                android:layout_height="116dp"
+                android:layout_width="112dp"
+                android:layout_height="112dp"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_loading_halo" />
 
             <FrameLayout
-                android:layout_width="86dp"
-                android:layout_height="86dp"
+                android:layout_width="84dp"
+                android:layout_height="84dp"
                 android:layout_gravity="center"
                 android:background="@drawable/bg_loading_badge"
-                android:elevation="4dp">
+                android:elevation="2dp">
 
                 <ImageView
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
+                    android:layout_width="46dp"
+                    android:layout_height="46dp"
                     android:layout_gravity="center"
                     android:contentDescription="@string/loading_brand"
                     android:src="@drawable/ic_medora_mark" />
@@ -53,10 +53,10 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:letterSpacing="0.22"
+            android:letterSpacing="0.2"
             android:text="@string/loading_brand"
-            android:textColor="@color/medora_canvas"
-            android:textSize="32sp"
+            android:textColor="@color/medora_deep_forest"
+            android:textSize="28sp"
             android:textStyle="bold" />
 
         <TextView
@@ -65,16 +65,17 @@
             android:layout_marginTop="6dp"
             android:layout_marginBottom="28dp"
             android:text="@string/loading_tagline"
-            android:textColor="@color/medora_sage"
-            android:textSize="16sp" />
+            android:textColor="@color/medora_text_secondary"
+            android:textSize="15sp" />
 
         <ProgressBar
             android:id="@+id/loading_progress"
             style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="200dp"
+            android:layout_width="180dp"
             android:layout_height="6dp"
             android:indeterminate="true"
-            android:indeterminateTint="@color/medora_amber" />
+            android:indeterminateTint="@color/medora_forest_green"
+            android:progressBackgroundTint="@color/medora_soft_sage" />
 
         <TextView
             android:id="@+id/loading_status_text"
@@ -84,7 +85,7 @@
             android:accessibilityLiveRegion="polite"
             android:gravity="center"
             android:text="@string/loading_step_auth"
-            android:textColor="@color/medora_sage"
+            android:textColor="@color/medora_text_secondary"
             android:textSize="14sp" />
 
         <!-- Error fallback if initialization fails -->
@@ -94,6 +95,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:background="@drawable/bg_medora_card"
+            android:elevation="2dp"
             android:orientation="vertical"
             android:padding="18dp"
             android:visibility="gone">
@@ -103,7 +105,7 @@
                 android:layout_height="wrap_content"
                 android:paddingBottom="6dp"
                 android:text="@string/loading_error_title"
-                android:textColor="@color/medora_alert"
+                android:textColor="@color/medora_error"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -112,7 +114,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingBottom="14dp"
-                android:textColor="@color/medora_ink"
+                android:textColor="@color/medora_text_primary"
                 android:textSize="14sp" />
 
             <Button
@@ -125,7 +127,7 @@
                 android:stateListAnimator="@null"
                 android:text="@string/loading_retry"
                 android:textAllCaps="false"
-                android:textColor="@color/medora_white"
+                android:textColor="@color/medora_surface"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -138,13 +140,13 @@
                 android:stateListAnimator="@null"
                 android:text="@string/loading_sign_out"
                 android:textAllCaps="false"
-                android:textColor="@color/medora_deep_teal"
+                android:textColor="@color/medora_deep_forest"
                 android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Signed-in session badge at bottom -->
+    <!-- Signed-in session pill -->
     <TextView
         android:id="@+id/loading_user_pill"
         android:layout_width="wrap_content"
@@ -156,7 +158,8 @@
         android:paddingTop="8dp"
         android:paddingEnd="16dp"
         android:paddingBottom="8dp"
-        android:textColor="@color/medora_sage"
+        android:textColor="@color/medora_forest_green"
         android:textSize="13sp"
+        android:textStyle="bold"
         android:visibility="gone" />
 </FrameLayout>

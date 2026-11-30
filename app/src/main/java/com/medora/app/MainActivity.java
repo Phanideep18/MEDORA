@@ -61,6 +61,8 @@ import com.medora.app.domain.StockEstimateCalculator;
 import com.medora.app.domain.SummaryComparison;
 import com.medora.app.reminder.ReminderReceiver;
 import com.medora.app.reminder.ReminderScheduler;
+import com.medora.app.ui.MedoraLoadingActivity;
+import com.medora.app.ui.MedoraThemeTokens;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -85,30 +87,21 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_PDF = 505;
     private static final int REQUEST_PRESCRIPTION_IMAGE = 506;
     private static final int REQUEST_REFILL_NOTIFICATIONS = 507;
-    private static final int DEEP = 0xff123b38;
-    private static final int TEAL = 0xff2e6f64;
-    private static final int SAGE = 0xffdcece3;
-    private static final int CANVAS = 0xfff7f8f3;
-    private static final int AMBER = 0xffe6b767;
-    private static final int SUCCESS = 0xff418064;
-    private static final int ALERT = 0xffb65c54;
-    private static final int INK = 0xff213936;
-    private static final int MUTED = 0xff63736f;
-    private static final int WHITE = 0xffffffff;
-    private static final int LINE = 0xffe5e9e3;
-    private static final int LILAC = 0xffeee9f6;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault());
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.getDefault());
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<LocalTime> formTimes = new ArrayList<>();
+    private MedoraThemeTokens ui;
     private MedoraDatabase database;
     private MedicationDao dao;
     private FrameLayout host;
     private LinearLayout navigation;
+    private View navDivider;
     private String screen = "home";
     private String formReturnScreen = "medicines";
     private String detailsReturnScreen = "medicines";
+    private String medicineFilter = "all";
     private String selectedMedicationId;
     private String selectedOccurrenceId;
     private String editingMedicationId;
@@ -153,8 +146,9 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         if (!ensureAuthenticatedEntry()) return;
 
-        getWindow().setStatusBarColor(CANVAS);
-        getWindow().setNavigationBarColor(CANVAS);
+        ui = new MedoraThemeTokens(this);
+        getWindow().setStatusBarColor(ui.cream);
+        getWindow().setNavigationBarColor(ui.surface);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         setContentView(R.layout.activity_main);
         View appRoot = findViewById(R.id.app_root);
@@ -166,6 +160,7 @@ public final class MainActivity extends Activity {
         appRoot.requestApplyInsets();
         host = findViewById(R.id.screen_host);
         navigation = findViewById(R.id.bottom_navigation);
+        navDivider = findViewById(R.id.nav_divider);
         database = MedoraDatabaseProvider.get(this);
         dao = database.medicationDao();
         simpleView = getPreferences(MODE_PRIVATE).getBoolean("simple_view", false);
@@ -380,24 +375,36 @@ public final class MainActivity extends Activity {
 
     private void buildNavigation() {
         navigation.removeAllViews();
-        addNavItem("⌂", "Home", "home");
-        addNavItem("▤", "Medicines", "medicines");
-        addNavItem("◷", "Insights", "insights");
-        addNavItem("○", "Profile", "profile");
+        addNavItem(R.drawable.ic_nav_home, "Home", "home");
+        addNavItem(R.drawable.ic_nav_medicines, "Medicines", "medicines");
+        addNavItem(R.drawable.ic_nav_insights, "Insights", "insights");
+        addNavItem(R.drawable.ic_nav_profile, "Profile", "profile");
     }
 
-    private void addNavItem(String icon, String label, String destination) {
+    private void addNavItem(int iconRes, String label, String destination) {
+        boolean active = destination.equals(screen);
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
         item.setMinimumHeight(dp(56));
         item.setFocusable(true);
         item.setClickable(true);
-        item.setSelected(destination.equals(screen));
-        item.setContentDescription(label + " tab" + (destination.equals(screen) ? ", selected" : ""));
-        TextView glyph = text(icon, 18, destination.equals(screen) ? DEEP : MUTED, true);
-        TextView title = text(label, 12, destination.equals(screen) ? DEEP : MUTED, destination.equals(screen));
-        item.addView(glyph);
+        item.setSelected(active);
+        item.setContentDescription(label + " tab" + (active ? ", selected" : ""));
+
+        FrameLayout iconBadge = new FrameLayout(this);
+        if (active) iconBadge.setBackgroundResource(R.drawable.bg_nav_pill);
+        android.widget.ImageView iconView = new android.widget.ImageView(this);
+        iconView.setImageResource(iconRes);
+        iconView.setColorFilter(active ? ui.deepForest : ui.textSecondary);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER);
+        iconBadge.addView(iconView, iconLp);
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(48), dp(28));
+        badgeLp.bottomMargin = dp(3);
+        item.addView(iconBadge, badgeLp);
+
+        TextView title = text(label, 12, active ? ui.deepForest : ui.textSecondary, active);
+        title.setGravity(Gravity.CENTER);
         item.addView(title);
         item.setOnClickListener(v -> { screen = destination; selectedMedicationId = null; selectedOccurrenceId = null; render(); });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(64), 1);
@@ -509,7 +516,9 @@ public final class MainActivity extends Activity {
     private void render() {
         if (host == null) return;
         host.removeAllViews();
-        navigation.setVisibility(isPrimary(screen) ? View.VISIBLE : View.GONE);
+        boolean showNav = isPrimary(screen);
+        navigation.setVisibility(showNav ? View.VISIBLE : View.GONE);
+        if (navDivider != null) navDivider.setVisibility(showNav ? View.VISIBLE : View.GONE);
         buildNavigation();
         switch (screen) {
             case "home": showHome(); break;
@@ -539,13 +548,13 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(22), dp(18), dp(22), dp(28));
-        page.setBackgroundColor(CANVAS);
+        page.setPadding(dp(20), dp(16), dp(20), dp(28));
+        page.setBackgroundColor(ui.cream);
         scroll.addView(page);
         host.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         if (eyebrow != null) addBrandHeader(page, eyebrow);
-        if (title != null) add(page, text(title, 28, DEEP, true), 0, dp(5));
-        if (subtitle != null) add(page, text(subtitle, 16, MUTED, false), 0, dp(14));
+        if (title != null) add(page, text(title, 26, ui.deepForest, true), 0, dp(4));
+        if (subtitle != null) add(page, text(subtitle, 15, ui.textSecondary, false), 0, dp(16));
         return page;
     }
 
@@ -573,37 +582,72 @@ public final class MainActivity extends Activity {
 
     private void addBrandHeader(LinearLayout page, String context) {
         LinearLayout row = horizontal();
+        android.widget.ImageView mark = new android.widget.ImageView(this);
+        mark.setImageResource(R.drawable.ic_medora_mark);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        markLp.rightMargin = dp(10);
+        row.addView(mark, markLp);
+
         LinearLayout brand = vertical();
-        brand.addView(text("MEDORA", 16, DEEP, true));
-        brand.addView(text(context, 12, TEAL, true));
+        TextView name = text("MEDORA", 14, ui.deepForest, true);
+        name.setLetterSpacing(0.12f);
+        TextView ctx = text(context, 11, ui.forestGreen, true);
+        ctx.setLetterSpacing(0.06f);
+        brand.addView(name);
+        brand.addView(ctx);
         row.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView profile = text("P", 16, DEEP, true);
+
+        FirebaseUser user = authRepository().currentUser();
+        String initial = "P";
+        if (user != null) {
+            String src = user.getDisplayName() != null && !user.getDisplayName().trim().isEmpty()
+                    ? user.getDisplayName().trim() : user.getEmail();
+            if (src != null && !src.trim().isEmpty()) {
+                initial = src.trim().substring(0, 1).toUpperCase(Locale.getDefault());
+            }
+        }
+        TextView profile = text(initial, 15, ui.deepForest, true);
         profile.setGravity(Gravity.CENTER);
-        profile.setBackground(circle(SAGE));
+        profile.setBackground(circle(ui.mint));
         profile.setContentDescription("Profile");
-        profile.setMinimumWidth(dp(44)); profile.setMinimumHeight(dp(44));
-        row.addView(profile);
-        add(page, row, 0, dp(20));
+        profile.setFocusable(true);
+        profile.setClickable(true);
+        profile.setOnClickListener(v -> { screen = "profile"; selectedMedicationId = null; selectedOccurrenceId = null; render(); });
+        profile.setMinimumWidth(dp(42)); profile.setMinimumHeight(dp(42));
+        row.addView(profile, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        add(page, row, 0, dp(18));
     }
 
     private void showHome() {
-        LinearLayout page = beginScreen("YOUR CARE, IN RHYTHM", null, null);
+        LinearLayout page = beginScreen("DAILY COMPANION", null, null);
         LocalDate today = LocalDate.now();
         boolean largeText = getResources().getConfiguration().fontScale * textScale >= 1.4f;
         FirebaseUser currentUser = authRepository().currentUser();
-        String greetingBase = java.time.LocalTime.now().getHour() < 12 ? "Good morning" : java.time.LocalTime.now().getHour() < 18 ? "Good afternoon" : "Good evening";
+        int hour = java.time.LocalTime.now().getHour();
+        String greetingBase = hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
         String displayName = currentUser == null || currentUser.getDisplayName() == null ? "" : currentUser.getDisplayName().trim();
-        String greeting = displayName.isEmpty() ? greetingBase : greetingBase + ", " + displayName;
-        add(page, text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())).toUpperCase(Locale.getDefault()), 12, TEAL, true), 0, dp(largeText ? 2 : 7));
-        add(page, text(greeting, 28, DEEP, true), 0, dp(largeText ? 0 : 3));
-        if (!largeText) add(page, text("A little consistency goes a long way.", 16, MUTED, false), 0, dp(16));
+        String greeting = displayName.isEmpty() ? greetingBase : greetingBase.replace(".", "") + ", " + displayName + ".";
+        String subtitle = hour < 18 ? "Let's make today a little easier." : "Your health routine, one step at a time.";
+
+        TextView dateLabel = text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())).toUpperCase(Locale.getDefault()), 12, ui.forestGreen, true);
+        dateLabel.setLetterSpacing(0.06f);
+        add(page, dateLabel, 0, dp(largeText ? 2 : 6));
+        add(page, text(greeting, 28, ui.deepForest, true), 0, dp(largeText ? 2 : 4));
+        if (!largeText) add(page, text(subtitle, 15, ui.textSecondary, false), 0, dp(18));
+
         if (accountNotice != null && !accountNotice.trim().isEmpty()) {
-            LinearLayout noticeCard = whiteCard(page);
-            add(noticeCard, text("Account update", 17, DEEP, true), 0, dp(6));
-            add(noticeCard, text(accountNotice, 14, INK, false), 0, dp(10));
-            actionButton(noticeCard, "Open Firebase account", false, () -> { screen = "account"; render(); });
-            actionButton(noticeCard, "Dismiss", false, () -> { accountNotice = null; render(); });
+            LinearLayout noticeCard = vertical();
+            noticeCard.setPadding(dp(16), dp(14), dp(16), dp(10));
+            noticeCard.setBackground(ui.rounded(ui.softSage, 18));
+            add(noticeCard, text("Account update", 15, ui.deepForest, true), 0, dp(4));
+            add(noticeCard, text(accountNotice, 13, ui.textSecondary, false), 0, dp(8));
+            LinearLayout row = horizontal();
+            textAction(row, "Open account", () -> { screen = "account"; render(); });
+            textAction(row, "Dismiss", () -> { accountNotice = null; render(); });
+            noticeCard.addView(row, matchWrap());
+            add(page, noticeCard, 0, dp(14));
         }
+
         DoseOccurrenceEntity nextDose = nextDoseForHome();
         scheduleNextDueRefresh(nextDose);
         boolean nextDueNow = nextDose != null
@@ -612,37 +656,76 @@ public final class MainActivity extends Activity {
         String nextDate = nextDose == null ? null : LocalDate.ofEpochDay(nextDose.scheduledLocalDateEpochDay)
                 .format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault()));
         sectionHeading(page, nextDose == null ? "TODAY'S PLAN"
-                : (nextDueNow ? "DUE NOW · NEXT SCHEDULED DOSE" : "NEXT SCHEDULED DOSE"), nextDate);
+                : (nextDueNow ? "DUE NOW" : "UP NEXT"), nextDate);
         if (nextDose != null) {
             doseCard(page, nextDose, true);
         } else if (snapshot.todayOccurrences.isEmpty()) {
-            infoCard(page, "Nothing scheduled today", "Add a medicine to see your daily plan here.");
+            infoCard(page, "Nothing scheduled today", "Add a medicine from the Medicines tab to see your daily plan here.");
         } else {
-            infoCard(page, "Today's outcomes are recorded", "There are no more scheduled doses to record today.");
+            infoCard(page, "Today's doses are recorded", "All scheduled doses for today have a recorded outcome.");
         }
+
         addReminderPermissionNotice(page);
+
         card(page, () -> {
-            addText(thisPage(), "YOUR DOSE RECORDS", 14, DEEP, true, 0, 12);
-            addText(thisPage(), "Last 7 days", 14, MUTED, false, 0, 14);
+            LinearLayout headerRow = horizontal();
+            headerRow.addView(text("DAILY ADHERENCE", 13, ui.forestGreen, true), new LinearLayout.LayoutParams(0, -2, 1));
+            headerRow.addView(text("Last 7 days", 13, ui.textMuted, false));
+            add(thisPage(), headerRow, 0, dp(12));
+            adherenceProgressBar(thisPage(), snapshot.weekSummary);
             metricPair(thisPage(), snapshot.weekSummary);
-            countRow(thisPage(), "Taken", snapshot.weekSummary.getTaken(), SAGE);
-            countRow(thisPage(), "Did not take", snapshot.weekSummary.getMarkedNotTaken(), 0xfffbf1dc);
-            countRow(thisPage(), "Not recorded", snapshot.weekSummary.getUnconfirmed(), LILAC);
-            addText(thisPage(), "Based on what you record, not verified ingestion. Not recorded does not mean not taken.", 14, MUTED, false, 0, 2);
+            compactSummaryPills(thisPage(), snapshot.weekSummary);
+            addText(thisPage(), "Based on what you record, not verified ingestion. Not recorded does not mean not taken.", 12, ui.textMuted, false, 0, 2);
         });
+
         addLowStockNotices(page);
-        boolean nextIsToday = nextDose != null && nextDose.scheduledLocalDateEpochDay == today.toEpochDay();
-        int remainingToday = snapshot.todayOccurrences.size() - (nextIsToday ? 1 : 0);
-        if (remainingToday > 0) {
-            sectionHeading(page, "TODAY'S SCHEDULE", remainingToday + " more");
-            LinearLayout list = whiteCard(page);
-            for (DoseOccurrenceEntity occurrence : snapshot.todayOccurrences) {
-                if (nextIsToday && occurrence.occurrenceId.equals(nextDose.occurrenceId)) continue;
-                addDoseSummary(list, occurrence);
-            }
-        }
+        addTodayScheduleGrouped(page, today, nextDose);
+
         if (!simpleView) {
-            infoCard(page, "Your records, at your pace", "Every outcome helps build a clearer picture of your routine. You can record a dose later.");
+            infoCard(page, "Your records, at your pace", "Every outcome helps build a clearer picture of your routine. You can record or update a dose anytime.");
+        }
+    }
+
+    private void addTodayScheduleGrouped(LinearLayout page, LocalDate today, @Nullable DoseOccurrenceEntity nextDose) {
+        if (snapshot.todayOccurrences.isEmpty()) return;
+        boolean nextIsToday = nextDose != null && nextDose.scheduledLocalDateEpochDay == today.toEpochDay();
+        if (snapshot.todayOccurrences.size() == 1 && nextIsToday) return;
+
+        List<DoseOccurrenceEntity> morning = new ArrayList<>();
+        List<DoseOccurrenceEntity> afternoon = new ArrayList<>();
+        List<DoseOccurrenceEntity> evening = new ArrayList<>();
+        for (DoseOccurrenceEntity occ : snapshot.todayOccurrences) {
+            int hour = timeAt(occ.scheduledAtEpochMs).getHour();
+            if (hour < 12) morning.add(occ);
+            else if (hour < 17) afternoon.add(occ);
+            else evening.add(occ);
+        }
+
+        sectionHeading(page, "TODAY'S SCHEDULE", snapshot.todayOccurrences.size() + " scheduled");
+        LinearLayout scheduleSurface = whiteCard(page);
+        boolean needSectionGap = false;
+        if (!morning.isEmpty()) {
+            addScheduleGroup(scheduleSurface, "Morning", morning, false);
+            needSectionGap = true;
+        }
+        if (!afternoon.isEmpty()) {
+            addScheduleGroup(scheduleSurface, "Afternoon", afternoon, needSectionGap);
+            needSectionGap = true;
+        }
+        if (!evening.isEmpty()) {
+            addScheduleGroup(scheduleSurface, "Evening", evening, needSectionGap);
+        }
+    }
+
+    private void addScheduleGroup(LinearLayout container, String groupTitle, List<DoseOccurrenceEntity> rows, boolean topSpace) {
+        if (topSpace) addHairline(container);
+        TextView heading = text(groupTitle, 13, ui.forestGreen, true);
+        heading.setLetterSpacing(0.05f);
+        if (topSpace) heading.setPadding(0, dp(10), 0, 0);
+        add(container, heading, 0, dp(4));
+        for (int i = 0; i < rows.size(); i++) {
+            addDoseSummary(container, rows.get(i));
+            if (i < rows.size() - 1) addHairline(container);
         }
     }
 
@@ -747,45 +830,125 @@ public final class MainActivity extends Activity {
     }
 
     private void showMedicines() {
-        LinearLayout page = beginScreen("YOUR ROUTINE", "Medicines", "Manage the medicines in your prescribed schedule.");
+        LinearLayout page = beginScreen("MEDICATION CABINET", "Medicines", "Your personal medication schedule and cabinet.");
         LinearLayout searchRow = horizontal();
-        EditText search = field("Search medicines", InputType.TYPE_CLASS_TEXT, null);
-        searchRow.addView(search, new LinearLayout.LayoutParams(0, dp(52), 1));
-        Button addNew = baseButton("+ Add new", true);
+        LinearLayout searchBox = horizontal();
+        searchBox.setBackgroundResource(R.drawable.bg_medora_card);
+        searchBox.setPadding(dp(14), 0, dp(10), 0);
+        android.widget.ImageView searchIcon = new android.widget.ImageView(this);
+        searchIcon.setImageResource(R.drawable.ic_search);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        iconLp.rightMargin = dp(8);
+        searchBox.addView(searchIcon, iconLp);
+
+        EditText search = new EditText(this);
+        search.setHint("Search medicines");
+        search.setHintTextColor(ui.textMuted);
+        search.setTextColor(ui.textPrimary);
+        search.setTextSize(15 * textScale);
+        search.setSingleLine(true);
+        search.setInputType(InputType.TYPE_CLASS_TEXT);
+        search.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        search.setMinHeight(dp(50));
+        search.setContentDescription("Search medicines");
+        searchBox.addView(search, new LinearLayout.LayoutParams(0, dp(50), 1));
+        searchRow.addView(searchBox, new LinearLayout.LayoutParams(0, dp(50), 1));
+
+        Button addNew = baseButton("+ Add", true);
         addNew.setOnClickListener(v -> openForm(null));
-        LinearLayout.LayoutParams addNewParams = new LinearLayout.LayoutParams(-2, dp(52));
+        LinearLayout.LayoutParams addNewParams = new LinearLayout.LayoutParams(-2, dp(50));
         addNewParams.leftMargin = dp(8);
         searchRow.addView(addNew, addNewParams);
         add(page, searchRow, 0, dp(12));
-        if (!simpleView) {
-            LinearLayout filters = horizontal();
-            chip(filters, "ALL · " + snapshot.medications.size(), DEEP);
-            chip(filters, "ACTIVE · " + snapshot.activeCount, TEAL);
-            chip(filters, "PAUSED · " + snapshot.pausedCount, MUTED);
-            add(page, filters, 0, dp(12));
-        }
+
+        LinearLayout filtersRow = horizontal();
+        add(page, filtersRow, 0, dp(14));
         LinearLayout resultList = vertical();
-        add(page, resultList, 0, 0);
-        Runnable populate = () -> {
+        add(page, resultList, 0, dp(6));
+
+        final Runnable[] refreshHolder = new Runnable[1];
+        refreshHolder[0] = () -> {
+            filtersRow.removeAllViews();
+            int totalNonArchived = 0;
+            for (MedicationEntity med : snapshot.medications) if (!med.archived) totalNonArchived++;
+            addFilterPill(filtersRow, "All · " + totalNonArchived, "all".equals(medicineFilter),
+                    () -> { medicineFilter = "all"; refreshHolder[0].run(); });
+            addFilterPill(filtersRow, "Taking · " + snapshot.activeCount, "active".equals(medicineFilter),
+                    () -> { medicineFilter = "active"; refreshHolder[0].run(); });
+            addFilterPill(filtersRow, "Paused · " + snapshot.pausedCount, "paused".equals(medicineFilter),
+                    () -> { medicineFilter = "paused"; refreshHolder[0].run(); });
+
             resultList.removeAllViews();
             String query = search.getText().toString().trim().toLowerCase(Locale.getDefault());
-            int shown = 0;
+            List<MedicationEntity> activeMeds = new ArrayList<>();
+            List<MedicationEntity> pausedMeds = new ArrayList<>();
             for (MedicationEntity med : snapshot.medications) {
-                if (med.archived || (!query.isEmpty() && !med.name.toLowerCase(Locale.getDefault()).contains(query))) continue;
-                shown++; medicationCard(resultList, med);
+                if (med.archived) continue;
+                if (!query.isEmpty() && !med.name.toLowerCase(Locale.getDefault()).contains(query)) continue;
+                if (med.paused) pausedMeds.add(med);
+                else activeMeds.add(med);
             }
-            if (shown == 0) infoCard(resultList, query.isEmpty() ? "No medicines yet" : "No matching medicines",
-                    query.isEmpty() ? "Add the details from your prescription to build your routine." : "Try another medicine name.");
+
+            if ("all".equals(medicineFilter)) {
+                if (!activeMeds.isEmpty()) {
+                    add(resultList, text("CURRENTLY TAKING", 12, ui.forestGreen, true), 0, dp(8));
+                    for (MedicationEntity med : activeMeds) medicationCard(resultList, med);
+                }
+                if (!pausedMeds.isEmpty()) {
+                    add(resultList, text("PAUSED", 12, ui.textSecondary, true), 0, dp(8));
+                    for (MedicationEntity med : pausedMeds) medicationCard(resultList, med);
+                }
+                if (activeMeds.isEmpty() && pausedMeds.isEmpty()) {
+                    infoCard(resultList, query.isEmpty() ? "No medicines yet" : "No matching medicines",
+                            query.isEmpty() ? "Tap + Add to enter the details from your prescription." : "Try another medicine name.");
+                }
+            } else if ("active".equals(medicineFilter)) {
+                if (activeMeds.isEmpty()) {
+                    infoCard(resultList, "No active medicines", query.isEmpty() ? "Tap + Add to start a routine." : "Try another medicine name.");
+                } else {
+                    for (MedicationEntity med : activeMeds) medicationCard(resultList, med);
+                }
+            } else {
+                if (pausedMeds.isEmpty()) {
+                    infoCard(resultList, "No paused medicines", "Medications you pause appear here while keeping past dose records.");
+                } else {
+                    for (MedicationEntity med : pausedMeds) medicationCard(resultList, med);
+                }
+            }
         };
-        populate.run();
+        refreshHolder[0].run();
+
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { populate.run(); }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { refreshHolder[0].run(); }
             @Override public void afterTextChanged(Editable s) { }
         });
-        if (!simpleView) actionButton(page, "+ Add a medication", true, () -> openForm(null));
-        actionButton(page, "Archived medicines", false, () -> { screen = "archived"; render(); });
-        actionButton(page, "Review stock", false, () -> { screen = "stock"; render(); });
+
+        LinearLayout secondaryRow = horizontal();
+        Button stockBtn = baseButton("Review stock", false);
+        stockBtn.setOnClickListener(v -> { screen = "stock"; render(); });
+        Button archiveBtn = baseButton("Archived", false);
+        archiveBtn.setOnClickListener(v -> { screen = "archived"; render(); });
+        secondaryRow.addView(stockBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        alp.leftMargin = dp(8);
+        secondaryRow.addView(archiveBtn, alp);
+        add(page, secondaryRow, 0, dp(8));
+    }
+
+    private void addFilterPill(LinearLayout parent, String label, boolean selected, Runnable onClick) {
+        TextView pill = text(label, 13, selected ? ui.surface : ui.deepForest, true);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        pill.setMinHeight(dp(38));
+        pill.setBackground(round(selected ? ui.forestGreen : ui.softSage, 18));
+        pill.setFocusable(true);
+        pill.setClickable(true);
+        pill.setContentDescription(label + (selected ? ", selected" : ""));
+        pill.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(38));
+        lp.rightMargin = dp(8);
+        parent.addView(pill, lp);
     }
 
     private void showStockReview() {
@@ -796,19 +959,19 @@ public final class MainActivity extends Activity {
             if (med.archived) continue;
             any = true;
             LinearLayout card = whiteCard(page);
-            add(card, text(med.name, 19, DEEP, true), 0, dp(7));
+            add(card, text(med.name, 19, ui.deepForest, true), 0, dp(7));
             Integer remaining = currentStock(med);
             if (remaining == null) {
-                add(card, text("No stock estimate entered", 16, MUTED, false), 0, dp(7));
+                add(card, text("No stock estimate entered", 15, ui.textSecondary, false), 0, dp(7));
             } else {
                 add(card, text(snapshot.stockRemaining.containsKey(med.medicationId)
                                 ? "Estimated remainder: " + remaining + " " + stockUnit(med)
                                 : "Your entered stock count: " + remaining + " " + stockUnit(med),
-                        16, isLowStock(med) ? ALERT : INK, isLowStock(med)), 0, dp(7));
+                        16, isLowStock(med) ? ui.error : ui.textPrimary, isLowStock(med)), 0, dp(7));
                 if (snapshot.stockRemaining.containsKey(med.medicationId) && remaining < 0)
-                    add(card, text("Reported Taken doses exceed the entered starting count. Check the amount you have on hand.", 15, ALERT, true), 0, dp(5));
-                if (med.lowStockThreshold != null) add(card, text("Low-stock notice level: " + med.lowStockThreshold + " " + stockUnit(med), 14, MUTED, false), 0, dp(5));
-                if (isLowStock(med)) add(card, text("At or below your notice level", 14, ALERT, true), 0, dp(5));
+                    add(card, text("Reported Taken doses exceed the entered starting count. Check the amount you have on hand.", 14, ui.error, true), 0, dp(5));
+                if (med.lowStockThreshold != null) add(card, text("Low-stock notice level: " + med.lowStockThreshold + " " + stockUnit(med), 14, ui.textSecondary, false), 0, dp(5));
+                if (isLowStock(med)) add(card, text("At or below your notice level", 14, ui.error, true), 0, dp(5));
             }
             actionButton(card, "Update stock estimate", false, () -> promptStockUpdate(med));
         }
@@ -819,7 +982,7 @@ public final class MainActivity extends Activity {
     private void promptStockUpdate(MedicationEntity medication) {
         LinearLayout content = vertical();
         content.setPadding(dp(18), dp(8), dp(18), 0);
-        add(content, text("Units currently on hand · " + stockUnit(medication), 16, INK, true), 0, dp(8));
+        add(content, text("Units currently on hand · " + stockUnit(medication), 15, ui.textPrimary, true), 0, dp(8));
         EditText quantity = field("Enter a whole number", InputType.TYPE_CLASS_NUMBER,
                 currentStock(medication) == null ? "" : String.valueOf(Math.max(0, currentStock(medication))));
         quantity.setContentDescription("Units currently on hand, " + stockUnit(medication));
@@ -849,45 +1012,56 @@ public final class MainActivity extends Activity {
     private void medicationCard(LinearLayout page, MedicationEntity med) {
         LinearLayout card = whiteCard(page);
         LinearLayout top = horizontal();
-        TextView rx = text("Rx", 16, TEAL, true); rx.setGravity(Gravity.CENTER); rx.setBackground(round(SAGE, 16));
-        rx.setMinWidth(dp(48)); rx.setMinHeight(dp(48));
-        top.addView(rx);
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(round(med.paused ? ui.neutralSurface : ui.mint, 12));
+        android.widget.ImageView pillIcon = new android.widget.ImageView(this);
+        pillIcon.setImageResource(R.drawable.ic_nav_medicines);
+        pillIcon.setColorFilter(med.paused ? ui.neutral : ui.forestGreen);
+        iconBox.addView(pillIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        top.addView(iconBox, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
         LinearLayout title = vertical();
-        title.addView(text(med.name, 18, INK, true));
-        title.addView(text(value(med.dosage) + " · " + value(med.dosageForm), 14, MUTED, false));
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1); tp.leftMargin = dp(10); top.addView(title, tp);
-        chip(top, med.paused ? "PAUSED" : "ACTIVE", med.paused ? MUTED : SUCCESS);
+        title.addView(text(med.name, 17, ui.textPrimary, true));
+        title.addView(text(value(med.dosage) + " · " + value(med.dosageForm), 13, ui.textSecondary, false));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -2, 1); tp.leftMargin = dp(12); top.addView(title, tp);
+        statusPill(top, med.paused ? "Paused" : "Active", med.paused ? ui.neutralSurface : ui.mint, med.paused ? ui.neutral : ui.deepForest);
         add(card, top, 0, dp(10));
+
         List<MedicationScheduleEntity> schedules = snapshot.schedules.getOrDefault(med.medicationId, Collections.emptyList());
         String times = schedules.isEmpty() ? "Schedule not set" : "Daily · " + joinTimes(schedules);
-        add(card, text(times, 14, MUTED, false), 0, dp(9));
+        add(card, text(times, 13, ui.textSecondary, false), 0, dp(4));
         if (currentStock(med) != null) {
-            String stockLabel = (snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder     " : "Stock count     ")
+            boolean low = isLowStock(med);
+            String stockLabel = (snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder: " : "Stock count: ")
                     + currentStock(med) + " " + stockUnit(med);
-            add(card, text(stockLabel, 14, isLowStock(med) ? ALERT : MUTED, isLowStock(med)), 0, dp(7));
+            add(card, text(stockLabel, 13, low ? ui.error : ui.textMuted, low), 0, dp(6));
         }
+
+        addHairline(card);
         LinearLayout actions = horizontal();
-        textAction(actions, "View history", () -> { selectedMedicationId = med.medicationId; screen = "history"; render(); });
-        textAction(actions, "View details  ›", () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "medicines"; screen = "details"; render(); });
-        textAction(actions, "Edit schedule", () -> openForm(med.medicationId));
-        add(card, actions, 0, dp(5));
+        textAction(actions, "History", () -> { selectedMedicationId = med.medicationId; screen = "history"; render(); });
+        textAction(actions, "Edit", () -> openForm(med.medicationId));
+        textAction(actions, "Details  ›", () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "medicines"; screen = "details"; render(); });
+        add(card, actions, 0, 0);
+
         card.setOnClickListener(v -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "medicines"; screen = "details"; render(); });
         card.setContentDescription(med.name + ", " + value(med.dosage) + ", " + (med.paused ? "paused" : "active"));
         card.setFocusable(true);
     }
 
     private void showInsights() {
-        LinearLayout page = beginScreen("YOUR PROGRESS", "Small steps, steady care", "A clear view of your self-reported dose outcomes.");
-        chip(page, "LAST 7 DAYS", TEAL);
+        LinearLayout page = beginScreen("YOUR PROGRESS", "Insights", "A clear, calm view of your self-reported medication routine.");
+        sectionHeading(page, "LAST 7 DAYS", null);
         LinearLayout metrics = whiteCard(page);
-        add(metrics, text("YOUR DOSE RECORDS", 14, DEEP, true), 0, dp(12));
-        add(metrics, text("Last 7 days", 14, MUTED, false), 0, dp(12));
+        add(metrics, text("WEEKLY SUMMARY", 13, ui.forestGreen, true), 0, dp(10));
+        adherenceProgressBar(metrics, snapshot.weekSummary);
         metricPair(metrics, snapshot.weekSummary);
-        countRow(metrics, "Taken", snapshot.weekSummary.getTaken(), SAGE);
-        countRow(metrics, "Did not take", snapshot.weekSummary.getMarkedNotTaken(), 0xfffbf1dc);
-        countRow(metrics, "Not recorded", snapshot.weekSummary.getUnconfirmed(), LILAC);
-        add(metrics, text("Based on what you record, not verified ingestion. Not recorded does not mean not taken.", 14, MUTED, false), 0, dp(4));
+        compactSummaryPills(metrics, snapshot.weekSummary);
+        add(metrics, text("Based on what you record, not verified ingestion. Not recorded does not mean not taken.", 12, ui.textMuted, false), 0, dp(2));
+
         if (!simpleView) {
+            sectionHeading(page, "7-DAY TREND", "Taken / due");
+            addWeeklyBarChart(page);
             sectionHeading(page, "WEEKLY BREAKDOWN", null);
             weeklyTable(page);
             infoCard(page, "Understanding your records", "Reported-taking rate uses recorded outcomes only. Recording coverage shows how many scheduled doses have a recorded outcome. Unconfirmed doses remain unknown.");
@@ -896,16 +1070,55 @@ public final class MainActivity extends Activity {
         LocalDate monthStart = LocalDate.now().minusDays(29);
         AdherenceSummary month = snapshot.monthSummary;
         if (!simpleView) {
-            sectionHeading(page, "LAST 30 DAYS", null);
+            sectionHeading(page, "LAST 30 DAYS", monthStart.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) + " – " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())));
             LinearLayout monthCard = whiteCard(page);
-            add(monthCard, text(monthStart.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) + " – " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())), 14, MUTED, false), 0, dp(10));
+            adherenceProgressBar(monthCard, month);
             metricPair(monthCard, month);
-            countRow(monthCard, "Taken", month.getTaken(), SAGE);
-            countRow(monthCard, "Did not take", month.getMarkedNotTaken(), 0xfffbf1dc);
-            countRow(monthCard, "Not recorded", month.getUnconfirmed(), LILAC);
-            add(monthCard, text("No performance comparison is shown when periods are not comparable.", 14, MUTED, false), 0, dp(2));
+            compactSummaryPills(monthCard, month);
+            add(monthCard, text("No performance comparison is shown when periods are not comparable.", 12, ui.textMuted, false), 0, dp(2));
             addComparablePeriodSummary(page, "previous 30-day period", month, snapshot.previousMonthSummary, 30);
         }
+    }
+
+    private void addWeeklyBarChart(LinearLayout page) {
+        LinearLayout chartCard = whiteCard(page);
+        LinearLayout barsRow = horizontal();
+        barsRow.setGravity(Gravity.BOTTOM);
+        int maxBarPx = dp(68);
+        for (DaySummary day : snapshot.days) {
+            LinearLayout col = vertical();
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            int due = day.summary.getEligibleDue();
+            int taken = day.summary.getTaken();
+            int missed = day.summary.getMarkedNotTaken();
+
+            FrameLayout track = new FrameLayout(this);
+            track.setBackground(round(ui.softSage, 8));
+            int fillPx = due > 0 ? Math.max(taken > 0 ? dp(8) : 0, Math.round(maxBarPx * (taken / (float) due))) : 0;
+            if (fillPx > 0) {
+                View fill = new View(this);
+                fill.setBackground(round(ui.success, 8));
+                track.addView(fill, new FrameLayout.LayoutParams(-1, fillPx, Gravity.BOTTOM));
+            } else if (missed > 0) {
+                View missMark = new View(this);
+                missMark.setBackground(round(ui.error, 4));
+                track.addView(missMark, new FrameLayout.LayoutParams(-1, dp(6), Gravity.BOTTOM));
+            }
+            col.addView(track, new LinearLayout.LayoutParams(dp(18), maxBarPx));
+
+            TextView ratio = text(due == 0 ? "—" : taken + "/" + due, 11, due == 0 ? ui.textMuted : ui.textSecondary, false);
+            ratio.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.topMargin = dp(6);
+            col.addView(ratio, rlp);
+
+            TextView dayLbl = text(day.day.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())), 12, ui.textPrimary, true);
+            dayLbl.setGravity(Gravity.CENTER);
+            col.addView(dayLbl, matchWrap());
+
+            barsRow.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        add(chartCard, barsRow, 0, dp(6));
     }
 
     private void addComparablePeriodSummary(LinearLayout page, String periodName,
@@ -946,8 +1159,9 @@ public final class MainActivity extends Activity {
         for (MedicationEntity med : snapshot.medications) if (!med.archived && isLowStock(med)) count++;
         if (count == 0) return;
         LinearLayout notice = whiteCard(page);
-        add(notice, text(count == 1 ? "Stock notice" : "Stock notices", 18, ALERT, true), 0, dp(6));
-        add(notice, text("Your entered stock estimate is at or below its notice level. Update the count when you check your supply.", 14, MUTED, false), 0, dp(8));
+        notice.setBackground(round(ui.warningSurface, 18));
+        add(notice, text(count == 1 ? "Low stock notice" : "Low stock notices", 16, ui.deepForest, true), 0, dp(4));
+        add(notice, text("Your entered stock estimate is at or below its notice level. Update the count when you check your supply.", 13, ui.textSecondary, false), 0, dp(10));
         for (MedicationEntity med : snapshot.medications) {
             if (!med.archived && isLowStock(med)) {
                 actionButton(notice, med.name + " · " + currentStock(med) + " " + stockUnit(med), false, () -> {
@@ -963,22 +1177,22 @@ public final class MainActivity extends Activity {
     private void weeklyTable(LinearLayout page) {
         LinearLayout table = whiteCard(page);
         LinearLayout header = horizontal();
-        header.addView(text("Day", 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1.2f));
-        header.addView(text("Taken", 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(text("Did not take", 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1.2f));
-        header.addView(text("Not recorded", 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1.25f));
-        add(table, header, 0, dp(9));
+        header.addView(text("Day", 13, ui.textSecondary, true), new LinearLayout.LayoutParams(0, -2, 1.2f));
+        header.addView(text("Taken", 13, ui.textSecondary, true), new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(text("Did not take", 13, ui.textSecondary, true), new LinearLayout.LayoutParams(0, -2, 1.2f));
+        header.addView(text("Not recorded", 13, ui.textSecondary, true), new LinearLayout.LayoutParams(0, -2, 1.25f));
+        add(table, header, 0, dp(8));
         for (DaySummary day : snapshot.days) {
             LinearLayout row = horizontal();
-            row.setPadding(dp(5), dp(9), dp(5), dp(9));
-            if (day.day.getDayOfWeek().getValue() % 2 == 1) row.setBackground(round(0xffeef5ef, 10));
-            row.addView(text(day.day.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())), 14, INK, false), new LinearLayout.LayoutParams(0, -2, 1.2f));
-            row.addView(text(String.valueOf(day.summary.getTaken()), 14, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(text(String.valueOf(day.summary.getMarkedNotTaken()), 14, INK, false), new LinearLayout.LayoutParams(0, -2, 1.2f));
-            row.addView(text(String.valueOf(day.summary.getUnconfirmed()), 14, INK, false), new LinearLayout.LayoutParams(0, -2, 1.25f));
-            add(table, row, 0, dp(3));
+            row.setPadding(dp(8), dp(8), dp(8), dp(8));
+            if (day.day.getDayOfWeek().getValue() % 2 == 1) row.setBackground(round(ui.cream, 10));
+            row.addView(text(day.day.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())), 14, ui.textPrimary, false), new LinearLayout.LayoutParams(0, -2, 1.2f));
+            row.addView(text(String.valueOf(day.summary.getTaken()), 14, ui.success, true), new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(text(String.valueOf(day.summary.getMarkedNotTaken()), 14, ui.error, false), new LinearLayout.LayoutParams(0, -2, 1.2f));
+            row.addView(text(String.valueOf(day.summary.getUnconfirmed()), 14, ui.neutral, false), new LinearLayout.LayoutParams(0, -2, 1.25f));
+            add(table, row, 0, dp(2));
         }
-        add(table, text("Daily rows include only eligible scheduled doses whose scheduled time has passed.", 13, MUTED, false), 0, dp(10));
+        add(table, text("Daily rows include only eligible scheduled doses whose scheduled time has passed.", 12, ui.textMuted, false), 0, dp(8));
     }
 
     private void showProfile() {
@@ -999,10 +1213,10 @@ public final class MainActivity extends Activity {
         actionButton(page, (textScale >= 1.15f ? "✓  " : "") + "Larger text", textScale >= 1.15f,
                 () -> setTextScale(1.25f));
         LinearLayout simpleCard = whiteCard(page);
-        add(simpleCard, text("Simple View", 19, DEEP, true), 0, dp(7));
-        add(simpleCard, text("Show fewer sections on Home, Medicines, and Insights.", 14, MUTED, false), 0, dp(7));
+        add(simpleCard, text("Simple View", 18, ui.deepForest, true), 0, dp(4));
+        add(simpleCard, text("Show fewer sections on Home, Medicines, and Insights.", 14, ui.textSecondary, false), 0, dp(8));
         LinearLayout simpleRow = horizontal();
-        simpleRow.addView(text("Use Simple View", 16, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
+        simpleRow.addView(text("Use Simple View", 15, ui.textPrimary, true), new LinearLayout.LayoutParams(0, -2, 1));
         Switch simpleSwitch = new Switch(this);
         simpleSwitch.setChecked(simpleView);
         simpleSwitch.setText(simpleView ? "On" : "Off");
@@ -1052,7 +1266,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (accountNotice != null) infoCard(page, "Account update", accountNotice);
-        add(page, text("Signed in as " + value(user.getEmail()), 18, INK, true), 0, dp(8));
+        add(page, text("Signed in as " + value(user.getEmail()), 17, ui.textPrimary, true), 0, dp(10));
         if (user.isEmailVerified()) {
             FirestoreSyncRepository sync = firestoreSyncRepository();
             if (!sync.isConfigured()) {
@@ -1127,25 +1341,25 @@ public final class MainActivity extends Activity {
         actionButton(page, "Back to Profile", false, () -> { screen = "profile"; render(); });
 
         LinearLayout recording = whiteCard(page);
-        add(recording, text("Record a dose", 20, DEEP, true), 0, dp(8));
+        add(recording, text("Record a dose", 18, ui.deepForest, true), 0, dp(6));
         add(recording, text("On Home, choose a scheduled dose and tap Record outcome. Select I took it or I did not take it only to record what happened. Keep not recorded leaves the outcome unknown.",
-                18, INK, false), 0, dp(4));
+                15, ui.textPrimary, false), 0, dp(4));
 
         LinearLayout schedule = whiteCard(page);
-        add(schedule, text("Manage your medicine schedule", 20, DEEP, true), 0, dp(8));
+        add(schedule, text("Manage your medicine schedule", 18, ui.deepForest, true), 0, dp(6));
         add(schedule, text("Open Medicines to review or edit the details you entered from your prescription. MEDORA does not recommend or change a dose.",
-                18, INK, false), 0, dp(4));
+                15, ui.textPrimary, false), 0, dp(4));
 
         LinearLayout family = whiteCard(page);
-        add(family, text("Ask a family member", 20, DEEP, true), 0, dp(8));
+        add(family, text("Ask a family member", 18, ui.deepForest, true), 0, dp(6));
         add(family, text("You can ask someone you trust to sit with you while you learn the app. This message contains no medicine names, schedule, or dose history.",
-                18, INK, false), 0, dp(8));
+                15, ui.textPrimary, false), 0, dp(10));
         actionButton(family, "Ask a family member to help", true, this::shareHelpRequest);
 
         LinearLayout medical = whiteCard(page);
-        add(medical, text("Questions about your medicine", 20, DEEP, true), 0, dp(8));
+        add(medical, text("Questions about your medicine", 18, ui.deepForest, true), 0, dp(6));
         add(medical, text("For questions about taking, changing, or missing a medicine, contact your clinician or pharmacist and follow the instructions they gave you.",
-                18, INK, false), 0, dp(4));
+                15, ui.textPrimary, false), 0, dp(4));
     }
 
     private void shareHelpRequest() {
@@ -1167,11 +1381,10 @@ public final class MainActivity extends Activity {
         LinearLayout summary = whiteCard(page);
         LocalDate from = LocalDate.now().minusDays(6);
         add(summary, text(from.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) + " – "
-                + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())), 14, MUTED, false), 0, dp(8));
+                + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())), 13, ui.textSecondary, false), 0, dp(10));
+        adherenceProgressBar(summary, snapshot.weekSummary);
         metricPair(summary, snapshot.weekSummary);
-        countRow(summary, "Taken", snapshot.weekSummary.getTaken(), SAGE);
-        countRow(summary, "Did not take", snapshot.weekSummary.getMarkedNotTaken(), 0xfffbf1dc);
-        countRow(summary, "Not recorded", snapshot.weekSummary.getUnconfirmed(), LILAC);
+        compactSummaryPills(summary, snapshot.weekSummary);
         infoCard(page, "What this means", "These are dose outcomes you reported. They do not verify that medicine was taken. Not recorded remains unknown.");
         infoCard(page, "Privacy", "This preview stays on this device until you choose to share it. It contains weekly totals only, without medicine names or scheduled times.");
         actionButton(page, "Share weekly summary", true, this::shareWeeklySummary);
@@ -1214,20 +1427,20 @@ public final class MainActivity extends Activity {
                 : "‹  Back to medicines";
         actionButton(page, backLabel, false, () -> { screen = detailsReturnScreen; render(); });
         LinearLayout overview = whiteCard(page);
-        add(overview, text(med.paused ? "PAUSED IN MEDORA" : "ACTIVE MEDICATION", 13, TEAL, true), 0, dp(9));
-        add(overview, text(med.name, 24, DEEP, true), 0, dp(8));
-        add(overview, text(value(med.dosage) + " · " + value(med.dosageForm), 18, INK, true), 0, dp(8));
+        add(overview, text(med.paused ? "PAUSED IN MEDORA" : "ACTIVE MEDICATION", 12, ui.forestGreen, true), 0, dp(6));
+        add(overview, text(med.name, 24, ui.deepForest, true), 0, dp(4));
+        add(overview, text(value(med.dosage) + " · " + value(med.dosageForm), 17, ui.textPrimary, true), 0, dp(8));
         if (currentStock(med) != null) {
             add(overview, text((snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder: " : "Stock count: ")
-                    + currentStock(med) + " " + stockUnit(med), 18, INK, true), 0, dp(8));
+                    + currentStock(med) + " " + stockUnit(med), 16, ui.textPrimary, true), 0, dp(6));
             add(overview, text(snapshot.stockRemaining.containsKey(med.medicationId)
                     ? "Estimate subtracts only doses you reported as Taken since you checked the stock. Not recorded remains unknown."
-                    : "This is the count you entered. Enter units used per scheduled dose to estimate a remainder.", 14, MUTED, false), 0, dp(6));
-            if (isLowStock(med)) add(overview, text("Stock is at or below your low-stock notice level.", 15, ALERT, true), 0, dp(6));
+                    : "This is the count you entered. Enter units used per scheduled dose to estimate a remainder.", 13, ui.textSecondary, false), 0, dp(6));
+            if (isLowStock(med)) add(overview, text("Stock is at or below your low-stock notice level.", 14, ui.error, true), 0, dp(6));
         }
-        add(overview, text("Dosage description entered by you. Follow your prescription, not guidance from MEDORA.", 14, MUTED, false), 0, dp(5));
+        add(overview, text("Dosage description entered by you. Follow your prescription, not guidance from MEDORA.", 13, ui.textMuted, false), 0, dp(2));
         LinearLayout scheduleCard = whiteCard(page);
-        add(scheduleCard, text("Schedule and reminders", 20, DEEP, true), 0, dp(10));
+        add(scheduleCard, text("Schedule and reminders", 18, ui.deepForest, true), 0, dp(8));
         labelValue(scheduleCard, "Frequency", "Daily");
         List<MedicationScheduleEntity> schedules = snapshot.schedules.getOrDefault(med.medicationId, Collections.emptyList());
         labelValue(scheduleCard, "Scheduled times", schedules.isEmpty() ? "No active times" : joinTimes(schedules));
@@ -1245,21 +1458,21 @@ public final class MainActivity extends Activity {
             if (med.refillReminderAtEpochMs != null) actionButton(scheduleCard, "Remove refill reminder", false, () -> clearRefillReminder(med));
         }
         LinearLayout prescription = whiteCard(page);
-        add(prescription, text("Prescription photo", 20, DEEP, true), 0, dp(8));
-        add(prescription, text(med.prescriptionImageUri == null ? "No image is linked. The selected image stays with its file provider on this device." : "An image is linked for this medicine. It is not sent to a caregiver.", 14, MUTED, false), 0, dp(8));
+        add(prescription, text("Prescription photo", 18, ui.deepForest, true), 0, dp(6));
+        add(prescription, text(med.prescriptionImageUri == null ? "No image is linked. The selected image stays with its file provider on this device." : "An image is linked for this medicine. It is not sent to a caregiver.", 13, ui.textSecondary, false), 0, dp(8));
         if (med.prescriptionImageUri != null) actionButton(prescription, "View prescription image", false, () -> openPrescriptionImage(med));
         actionButton(prescription, med.prescriptionImageUri == null ? "Attach prescription image" : "Replace prescription image", false, this::choosePrescriptionImage);
         if (med.prescriptionImageUri != null) actionButton(prescription, "Remove linked image", false, () -> removePrescriptionImage(med));
         LinearLayout recent = whiteCard(page);
-        add(recent, text("Recent dose records", 20, DEEP, true), 0, dp(10));
-        add(recent, text("What you recorded, not verified ingestion.", 14, MUTED, false), 0, dp(8));
+        add(recent, text("Recent dose records", 18, ui.deepForest, true), 0, dp(4));
+        add(recent, text("What you recorded, not verified ingestion.", 13, ui.textSecondary, false), 0, dp(8));
         List<DoseOccurrenceEntity> medHistory = snapshot.history.getOrDefault(med.medicationId, Collections.emptyList());
         int shown = 0;
         for (DoseOccurrenceEntity row : medHistory) {
             if (shown++ >= 5) break;
             addDoseHistoryCard(recent, row);
         }
-        if (medHistory.isEmpty()) add(recent, text("No dose records yet.", 14, MUTED, false), 0, dp(8));
+        if (medHistory.isEmpty()) add(recent, text("No dose records yet.", 14, ui.textMuted, false), 0, dp(6));
         actionButton(page, "Edit medication", true, () -> {
             if (med.paused) new AlertDialog.Builder(this).setMessage("Resume this medicine before editing its schedule.").setPositiveButton("OK", null).show();
             else openForm(med.medicationId);
@@ -1354,15 +1567,15 @@ public final class MainActivity extends Activity {
         LinearLayout page = beginScreen(null, "Record this dose", null);
         actionButton(page, "‹  Back", false, () -> { screen = "home"; render(); });
         LinearLayout dose = whiteCard(page);
-        add(dose, text("SCHEDULED OCCURRENCE", 13, TEAL, true), 0, dp(10));
-        add(dose, text(med.name, 24, DEEP, true), 0, dp(8));
-        add(dose, text(value(med.dosage) + " · 1 " + value(med.dosageForm).toLowerCase(Locale.getDefault()), 18, INK, true), 0, dp(8));
-        add(dose, text("Dosage description entered by you", 14, MUTED, false), 0, dp(8));
+        add(dose, text("SCHEDULED OCCURRENCE", 12, ui.forestGreen, true), 0, dp(8));
+        add(dose, text(med.name, 24, ui.deepForest, true), 0, dp(6));
+        add(dose, text(value(med.dosage) + " · 1 " + value(med.dosageForm).toLowerCase(Locale.getDefault()), 17, ui.textPrimary, true), 0, dp(6));
+        add(dose, text("Dosage description entered by you", 13, ui.textSecondary, false), 0, dp(8));
         LocalDateTimeParts when = localParts(row.scheduledAtEpochMs);
-        add(dose, text(when.date.format(DATE) + "\n" + when.time.format(TIME), 16, INK, true), 0, dp(8));
-        add(dose, text(statusLabel(row.status), 16, TEAL, true), 0, dp(8));
+        add(dose, text(when.date.format(DATE) + "\n" + when.time.format(TIME), 15, ui.textPrimary, true), 0, dp(8));
+        statusPill(dose, statusLabel(row.status), statusBgColor(row.status), statusFgColor(row.status));
         sectionHeading(page, "What happened with this dose?", null);
-        add(page, text("Choose what happened at the scheduled time. This records your report; it does not verify that medicine was taken.", 15, MUTED, false), 0, dp(12));
+        add(page, text("Choose what happened at the scheduled time. This records your report; it does not verify that medicine was taken.", 14, ui.textSecondary, false), 0, dp(12));
         if (DoseStatus.UNCONFIRMED.name().equals(row.status) && row.scheduledAtEpochMs <= System.currentTimeMillis()) {
             actionButton(page, "I took it", true, () -> recordOutcome(row, DoseStatus.TAKEN));
             actionButton(page, "I did not take it", false, () -> recordOutcome(row, DoseStatus.MARKED_NOT_TAKEN));
@@ -1422,59 +1635,115 @@ public final class MainActivity extends Activity {
         for (MedicationEntity med : snapshot.medications) if (med.archived) {
             any = true;
             LinearLayout card = whiteCard(page);
-            add(card, text(med.name, 19, DEEP, true), 0, dp(8));
-            add(card, text("Removed from your active MEDORA schedule. Future reminders are off. Previous dose records are kept.", 14, MUTED, false), 0, dp(12));
+            add(card, text(med.name, 19, ui.deepForest, true), 0, dp(6));
+            add(card, text("Removed from your active MEDORA schedule. Future reminders are off. Previous dose records are kept.", 14, ui.textSecondary, false), 0, dp(12));
             actionButton(card, "Restore medication", true, () -> restore(med));
         }
         if (!any) infoCard(page, "No archived medicines", "Medicines you archive will appear here.");
     }
 
+    private LinearLayout formTimesChipContainer;
+
     private void showForm() {
         boolean editing = editingMedicationId != null;
-        LinearLayout page = beginScreen(null, editing ? "Edit Medication" : "Add Medication", "Enter the details from your prescription. Fields marked Required must be completed.");
-        actionButton(page, "‹  Back to medicines", false, () -> { screen = editing ? "details" : "medicines"; render(); });
+        LinearLayout page = beginScreen(null, editing ? "Edit Medication" : "Add Medication",
+                "Enter the details from your prescription. Fields marked Required must be completed.");
+        actionButton(page, "‹  Back", false, () -> { screen = editing ? "details" : "medicines"; render(); });
         MedicationEntity existing = editing ? findMedication(editingMedicationId) : null;
         if (existing != null && nameInput == null) loadForm(existing);
-        sectionHeading(page, "1. Medication information", null);
-        nameInput = formField(page, "Medication name · Required", "Enter medication name", InputType.TYPE_CLASS_TEXT, existing == null ? "" : existing.name);
-        dosageInput = formField(page, "Dosage description · Required", "Enter prescribed dosage", InputType.TYPE_CLASS_TEXT, existing == null ? "" : value(existing.dosage));
-        add(page, text("Use your words, exactly as prescribed. MEDORA does not suggest or calculate a dose.", 14, MUTED, false), 0, dp(8));
-        addLabeledChoice(page, "Dosage form · Required", formDosageForm, "Tablet", "Capsule", "Liquid", "Other");
+
+        sectionHeading(page, "1. Medication details", null);
+        LinearLayout infoCard = whiteCard(page);
+        nameInput = formField(infoCard, "Medication name · Required", "Enter medication name", InputType.TYPE_CLASS_TEXT, existing == null ? "" : existing.name);
+        dosageInput = formField(infoCard, "Dosage description · Required", "For example, 500 mg · 1 tablet", InputType.TYPE_CLASS_TEXT, existing == null ? "" : value(existing.dosage));
+        add(infoCard, text("Use your words, exactly as prescribed. MEDORA does not suggest or calculate a dose.", 13, ui.textMuted, false), 0, dp(12));
+        addDosageFormSelector(infoCard);
+
         sectionHeading(page, "2. Schedule", null);
-        addLabeledChoice(page, "Frequency · Required", "Daily", "Daily");
-        LinearLayout times = whiteCard(page);
-        add(times, text("Scheduled times · Required", 16, INK, true), 0, dp(8));
-        formTimesValue = text(formTimes.isEmpty() ? "Tap to select each reminder time" : joinFormTimes(), 15, INK, false);
-        formTimesValue.setContentDescription("Scheduled times: " + (formTimes.isEmpty() ? "none selected" : joinFormTimes()));
-        formTimesValue.setPadding(dp(12), dp(12), dp(12), dp(12));
-        formTimesValue.setBackground(round(WHITE, 12));
-        formTimesValue.setOnClickListener(v -> manageTimes());
-        formTimesValue.setFocusable(true); formTimesValue.setClickable(true); formTimesValue.setMinimumHeight(dp(48));
-        times.addView(formTimesValue, matchWrap());
-        add(times, text("Device time now: " + LocalTime.now().format(TIME), 13, MUTED, false), 0, dp(6));
-        actionButton(times, "+ Add a scheduled time", false, this::chooseTime);
-        formStartValue = dateRow(page, "Start date · Required", formStart, false);
-        formEndValue = dateRow(page, "End date · Optional", formEnd, true);
+        LinearLayout scheduleCard = whiteCard(page);
+        add(scheduleCard, text("Frequency · Required", 14, ui.textPrimary, true), 0, dp(6));
+        LinearLayout freqRow = horizontal();
+        statusPill(freqRow, "Daily", ui.mint, ui.deepForest);
+        add(scheduleCard, freqRow, 0, dp(14));
+
+        add(scheduleCard, text("Scheduled times · Required", 14, ui.textPrimary, true), 0, dp(6));
+        formTimesChipContainer = vertical();
+        add(scheduleCard, formTimesChipContainer, 0, dp(4));
+        formTimesValue = text("", 14, ui.textSecondary, false);
+        updateFormTimes();
+        add(scheduleCard, text("Device time now: " + LocalTime.now().format(TIME), 12, ui.textMuted, false), 0, dp(8));
+        actionButton(scheduleCard, "+ Add scheduled time", false, this::chooseTime);
+        formStartValue = dateRow(scheduleCard, "Start date · Required", formStart, false);
+        formEndValue = dateRow(scheduleCard, "End date · Optional", formEnd, true);
+
         sectionHeading(page, "3. Reminders and stock", null);
-        LinearLayout reminderBox = whiteCard(page);
+        LinearLayout reminderStockCard = whiteCard(page);
+        LinearLayout reminderBox = vertical();
+        reminderBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        reminderBox.setBackground(round(ui.softSage, 14));
         LinearLayout reminderRow = horizontal();
-        reminderRow.addView(text("Reminders", 17, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        remindersSwitch = new Switch(this); remindersSwitch.setText("On"); remindersSwitch.setTextSize(14 * textScale); remindersSwitch.setMinHeight(dp(48));
+        reminderRow.addView(text("Reminders", 16, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+        remindersSwitch = new Switch(this);
+        remindersSwitch.setText("On");
+        remindersSwitch.setTextSize(14 * textScale);
+        remindersSwitch.setMinHeight(dp(48));
         remindersSwitch.setChecked(existing == null || existing.remindersEnabled);
         remindersSwitch.setContentDescription("Medication reminders");
-        reminderRow.addView(remindersSwitch, new LinearLayout.LayoutParams(-2, dp(52)));
+        reminderRow.addView(remindersSwitch, new LinearLayout.LayoutParams(-2, dp(48)));
         reminderBox.addView(reminderRow, matchWrap());
-        add(reminderBox, text("A reminder at each scheduled time. You can turn reminders off at any time.", 14, MUTED, false), 0, dp(5));
-        stockInput = formField(page, "Stock on hand · Optional", "Number currently available", InputType.TYPE_CLASS_NUMBER, existing == null || existing.stockCount == null ? "" : String.valueOf(existing.stockCount));
-        stockUnitInput = formField(page, "Stock unit · Optional", "For example, tablets or mL", InputType.TYPE_CLASS_TEXT,
+        add(reminderBox, text("An exact-time alarm at each scheduled time. You can turn reminders off anytime.", 13, ui.textSecondary, false), 0, 0);
+        add(reminderStockCard, reminderBox, 0, dp(14));
+
+        stockInput = formField(reminderStockCard, "Stock on hand · Optional", "Number currently available", InputType.TYPE_CLASS_NUMBER, existing == null || existing.stockCount == null ? "" : String.valueOf(existing.stockCount));
+        stockUnitInput = formField(reminderStockCard, "Stock unit · Optional", "For example, tablets or mL", InputType.TYPE_CLASS_TEXT,
                 existing == null || existing.stockUnitLabel == null ? stockUnit(formDosageForm) : existing.stockUnitLabel);
-        stockUnitsInput = formField(page, "Units used per scheduled dose · Optional", "Same unit as stock count", InputType.TYPE_CLASS_NUMBER,
+        stockUnitsInput = formField(reminderStockCard, "Units used per scheduled dose · Optional", "Same unit as stock count", InputType.TYPE_CLASS_NUMBER,
                 existing == null || existing.stockUnitsPerDose == null ? "" : String.valueOf(existing.stockUnitsPerDose));
-        add(page, text("If each scheduled dose uses the same amount, enter it to estimate stock. MEDORA counts only doses you reported as Taken after the stock count was checked. Leave blank for a manual stock count.", 14, MUTED, false), 0, dp(8));
-        thresholdInput = formField(page, "Low-stock notice level · Optional", "Show a notice at this number", InputType.TYPE_CLASS_NUMBER, existing == null || existing.lowStockThreshold == null ? "" : String.valueOf(existing.lowStockThreshold));
-        add(page, text("This estimate is not a verified count. Check your supply directly.", 14, MUTED, false), 0, dp(8));
+        add(reminderStockCard, text("MEDORA subtracts only doses you report as Taken after the stock count was checked.", 13, ui.textMuted, false), 0, dp(12));
+        thresholdInput = formField(reminderStockCard, "Low-stock notice level · Optional", "Show a notice at this number", InputType.TYPE_CLASS_NUMBER, existing == null || existing.lowStockThreshold == null ? "" : String.valueOf(existing.lowStockThreshold));
+        add(reminderStockCard, text("This estimate is not a verified count. Check your supply directly.", 13, ui.textMuted, false), 0, dp(2));
+
         actionButton(page, editing ? "Save changes" : "Save Medication", true, this::saveMedication);
         actionButton(page, "Cancel", false, () -> { clearForm(); screen = editing ? "details" : "medicines"; render(); });
+    }
+
+    private void addDosageFormSelector(LinearLayout parent) {
+        add(parent, text("Dosage form · Required", 14, ui.textPrimary, true), 0, dp(8));
+        LinearLayout row = horizontal();
+        String[] options = {"Tablet", "Capsule", "Liquid", "Other"};
+        final List<TextView> pills = new ArrayList<>();
+        Runnable syncPills = () -> {
+            for (int i = 0; i < options.length; i++) {
+                boolean selected = options[i].equals(formDosageForm);
+                TextView p = pills.get(i);
+                p.setBackground(round(selected ? ui.forestGreen : ui.softSage, 14));
+                p.setTextColor(selected ? ui.surface : ui.deepForest);
+                p.setContentDescription("Dosage form " + options[i] + (selected ? ", selected" : ""));
+            }
+        };
+        for (int i = 0; i < options.length; i++) {
+            String option = options[i];
+            TextView pill = text(option, 13, ui.deepForest, true);
+            pill.setGravity(Gravity.CENTER);
+            pill.setMinHeight(dp(44));
+            pill.setFocusable(true);
+            pill.setClickable(true);
+            pill.setOnClickListener(v -> {
+                String oldDefault = stockUnit(formDosageForm);
+                formDosageForm = option;
+                if (stockUnitInput != null && (stockUnitInput.getText().toString().trim().isEmpty()
+                        || stockUnitInput.getText().toString().trim().equals(oldDefault))) {
+                    stockUnitInput.setText(stockUnit(option));
+                }
+                syncPills.run();
+            });
+            pills.add(pill);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (i > 0) lp.leftMargin = dp(6);
+            row.addView(pill, lp);
+        }
+        syncPills.run();
+        add(parent, row, 0, dp(4));
     }
 
     private void loadForm(MedicationEntity med) {
@@ -1491,7 +1760,7 @@ public final class MainActivity extends Activity {
 
     private void clearForm() {
         nameInput = null; dosageInput = null; stockInput = null; thresholdInput = null; stockUnitsInput = null; stockUnitInput = null;
-        formTimesValue = null; formStartValue = null; formEndValue = null; remindersSwitch = null;
+        formTimesValue = null; formStartValue = null; formEndValue = null; remindersSwitch = null; formTimesChipContainer = null;
         formTimes.clear(); formStart = LocalDate.now(); formEnd = null; formDosageForm = "Tablet"; editingMedicationId = null;
     }
 
@@ -1513,14 +1782,18 @@ public final class MainActivity extends Activity {
     }
 
     private void manageTimes() {
+        if (formTimes.isEmpty()) {
+            chooseTime();
+            return;
+        }
         List<String> labels = new ArrayList<>();
         for (LocalTime time : formTimes) labels.add(time.format(TIME) + "  ·  Remove");
         labels.add("+ Add a time");
         String[] options = labels.toArray(new String[0]);
-        new AlertDialog.Builder(this).setTitle("Scheduled times").setItems(options, (dialog, which) -> {
+        showChoiceDialog("Scheduled times", options, which -> {
             if (which == options.length - 1) chooseTime();
             else { formTimes.remove(which); updateFormTimes(); }
-        }).setNegativeButton("Done", null).show();
+        });
     }
 
     private String joinFormTimes() {
@@ -1530,27 +1803,61 @@ public final class MainActivity extends Activity {
     }
 
     private void updateFormTimes() {
+        if (formTimesChipContainer != null) {
+            formTimesChipContainer.removeAllViews();
+            if (formTimes.isEmpty()) {
+                TextView empty = text("No reminder times selected yet", 14, ui.textMuted, false);
+                empty.setPadding(dp(12), dp(12), dp(12), dp(12));
+                empty.setBackground(ui.roundedBorder(ui.cream, ui.divider, 1, 12));
+                empty.setMinimumHeight(dp(48));
+                empty.setOnClickListener(v -> chooseTime());
+                formTimesChipContainer.addView(empty, matchWrap());
+            } else {
+                for (int i = 0; i < formTimes.size(); i++) {
+                    LocalTime t = formTimes.get(i);
+                    LinearLayout row = horizontal();
+                    row.setPadding(dp(14), dp(10), dp(14), dp(10));
+                    row.setBackground(round(ui.mint, 12));
+                    row.addView(text(t.format(TIME), 15, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+                    TextView remove = text("Remove", 13, ui.forestGreen, true);
+                    remove.setGravity(Gravity.CENTER);
+                    remove.setMinimumHeight(dp(36));
+                    remove.setPadding(dp(8), 0, dp(4), 0);
+                    row.addView(remove);
+                    row.setFocusable(true);
+                    row.setClickable(true);
+                    row.setContentDescription("Remove scheduled time " + t.format(TIME));
+                    row.setOnClickListener(v -> {
+                        formTimes.remove(t);
+                        updateFormTimes();
+                    });
+                    add(formTimesChipContainer, row, 0, dp(6));
+                }
+            }
+        }
         if (formTimesValue != null) {
             String shown = formTimes.isEmpty() ? "Tap to select each reminder time" : joinFormTimes();
             formTimesValue.setText(shown); formTimesValue.setContentDescription("Scheduled times: " + shown);
         }
     }
 
-    private TextView dateRow(LinearLayout page, String label, LocalDate value, boolean optional) {
-        LinearLayout box = whiteCard(page);
-        add(box, text(label, 16, INK, true), 0, dp(8));
-        TextView valueView = text(value == null ? "No end date" : value.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.getDefault())), 15, INK, false);
+    private TextView dateRow(LinearLayout parent, String label, LocalDate value, boolean optional) {
+        add(parent, text(label, 14, ui.textPrimary, true), 0, dp(6));
+        TextView valueView = text(value == null ? "No end date" : value.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.getDefault())), 15, ui.textPrimary, false);
         valueView.setContentDescription(label + ", " + (value == null ? "No end date" : value.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.getDefault()))));
-        valueView.setPadding(dp(12), dp(12), dp(12), dp(12)); valueView.setBackground(round(WHITE, 12)); valueView.setMinimumHeight(dp(48));
-        valueView.setFocusable(true); valueView.setClickable(true);
+        valueView.setPadding(dp(14), dp(12), dp(14), dp(12));
+        valueView.setBackgroundResource(R.drawable.bg_medora_input);
+        valueView.setMinimumHeight(dp(50));
+        valueView.setFocusable(true);
+        valueView.setClickable(true);
         valueView.setOnClickListener(v -> {
             if (optional && formEnd != null) {
-                new AlertDialog.Builder(this).setTitle("End date").setItems(new String[]{"Choose a date", "No end date"}, (d, which) -> {
+                showChoiceDialog("End date", new String[]{"Choose a date", "No end date"}, which -> {
                     if (which == 0) showDatePicker(true); else { formEnd = null; updateDateRows(); }
-                }).show();
+                });
             } else showDatePicker(optional);
         });
-        box.addView(valueView, matchWrap());
+        add(parent, valueView, 0, dp(12));
         return valueView;
     }
 
@@ -1574,29 +1881,14 @@ public final class MainActivity extends Activity {
         }, d.getYear(), d.getMonthValue() - 1, d.getDayOfMonth()).show();
     }
 
-    private void addLabeledChoice(LinearLayout page, String label, String defaultValue, String... options) {
-        LinearLayout box = whiteCard(page);
-        add(box, text(label, 16, INK, true), 0, dp(8));
-        Button choice = baseButton(defaultValue + "  ▾", false);
-        choice.setContentDescription(label + ", " + defaultValue);
-        choice.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle(label).setItems(options, (d, which) -> {
-            choice.setText(options[which] + "  ▾");
-            choice.setContentDescription(label + ", " + options[which]);
-            if (label.startsWith("Dosage form")) formDosageForm = options[which];
-        }).show());
-        box.addView(choice, matchWrap());
-    }
-
-    private EditText formField(LinearLayout page, String label, String hint, int type, String value) {
-        LinearLayout box = whiteCard(page);
-        TextView fieldLabel = text(label, 16, INK, true);
-        add(box, fieldLabel, 0, dp(8));
+    private EditText formField(LinearLayout parent, String label, String hint, int type, String value) {
+        TextView fieldLabel = text(label, 14, ui.textPrimary, true);
+        add(parent, fieldLabel, 0, dp(6));
         EditText input = field(hint, type, value);
         input.setId(View.generateViewId());
         fieldLabel.setLabelFor(input.getId());
         input.setContentDescription(label + ". " + hint);
-        box.addView(input, matchWrap());
-
+        add(parent, input, 0, dp(12));
         return input;
     }
 
@@ -1838,110 +2130,265 @@ public final class MainActivity extends Activity {
     private void doseCard(LinearLayout page, DoseOccurrenceEntity row, boolean actions) {
         MedicationEntity med = findMedication(row.medicationId);
         if (med == null) return;
+        boolean due = actions && row.status.equals("UNCONFIRMED") && row.scheduledAtEpochMs <= System.currentTimeMillis();
         LinearLayout card = whiteCard(page);
+        if (due) {
+            card.setBackground(ui.roundedBorder(ui.surface, ui.warning, 1, 18));
+        }
+
         LinearLayout top = horizontal();
-        chip(top, timeAt(row.scheduledAtEpochMs).format(TIME), (row.status.equals("UNCONFIRMED") ? AMBER : SAGE));
-        TextView state = text(statusLabel(row.status), 13, row.status.equals("UNCONFIRMED") ? MUTED : SUCCESS, true);
-        top.addView(state, new LinearLayout.LayoutParams(0, dp(38), 1)); state.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        add(card, top, 0, dp(10));
+        LinearLayout timeBadge = horizontal();
+        timeBadge.setPadding(dp(10), dp(6), dp(12), dp(6));
+        timeBadge.setBackground(ui.rounded(due ? ui.warningSurface : ui.softSage, 14));
+        android.widget.ImageView clockIcon = new android.widget.ImageView(this);
+        clockIcon.setImageResource(R.drawable.ic_clock);
+        clockIcon.setColorFilter(due ? ui.deepForest : ui.forestGreen);
+        timeBadge.addView(clockIcon, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        TextView timeTxt = text(timeAt(row.scheduledAtEpochMs).format(TIME), 13, due ? ui.deepForest : ui.forestGreen, true);
+        timeTxt.setPadding(dp(6), 0, 0, 0);
+        timeBadge.addView(timeTxt);
+        top.addView(timeBadge, new LinearLayout.LayoutParams(-2, -2));
+
+        android.view.View spacer = new android.view.View(this);
+        top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+        statusPill(top, statusLabel(row.status), statusBgColor(row.status), statusFgColor(row.status));
+        add(card, top, 0, dp(12));
+
         LinearLayout medRow = horizontal();
-        TextView rx = text("Rx", 15, TEAL, true); rx.setGravity(Gravity.CENTER); rx.setBackground(round(SAGE, 13)); rx.setMinimumWidth(dp(46)); rx.setMinimumHeight(dp(46));
+        TextView rx = text("Rx", 15, ui.forestGreen, true);
+        rx.setGravity(Gravity.CENTER);
+        rx.setBackground(ui.rounded(ui.mint, 14));
+        rx.setMinimumWidth(dp(46));
+        rx.setMinimumHeight(dp(46));
         medRow.addView(rx);
-        LinearLayout description = vertical(); description.addView(text(med.name, 17, INK, true)); description.addView(text(value(med.dosage) + " · " + value(med.dosageForm), 14, MUTED, false));
-        LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(0, -2, 1); descParams.leftMargin = dp(9); medRow.addView(description, descParams);
+
+        LinearLayout description = vertical();
+        description.addView(text(med.name, 17, ui.textPrimary, true));
+        description.addView(text(value(med.dosage) + " · " + value(med.dosageForm), 14, ui.textSecondary, false));
+        LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(0, -2, 1);
+        descParams.leftMargin = dp(12);
+        medRow.addView(description, descParams);
         medRow.setFocusable(true);
         medRow.setClickable(true);
         medRow.setContentDescription("View medicine details for " + med.name);
         medRow.setOnClickListener(v -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "home"; screen = "details"; render(); });
-        add(card, medRow, 0, dp(9));
+        add(card, medRow, 0, dp(12));
+
         if (actions && row.status.equals("UNCONFIRMED")) {
-            boolean due = row.scheduledAtEpochMs <= System.currentTimeMillis();
             if (due) {
                 String formWord = med.dosageForm == null || med.dosageForm.trim().isEmpty()
                         ? "medicine"
                         : med.dosageForm.trim().toLowerCase(Locale.getDefault());
                 LinearLayout dueBanner = vertical();
                 dueBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
-                dueBanner.setBackground(round(0xfffbf1dc, 12));
-                add(dueBanner, text("DUE NOW · Use this " + formWord + " now", 15, DEEP, true), 0, dp(2));
-                add(dueBanner, text(med.name + " (" + value(med.dosage) + ") has reached its scheduled time.", 13, INK, false), 0, 0);
-                add(card, dueBanner, 0, dp(10));
+                dueBanner.setBackground(ui.rounded(ui.warningSurface, 14));
+                add(dueBanner, text("Due now · Use this " + formWord + " now", 14, ui.textPrimary, true), 0, dp(2));
+                add(dueBanner, text(med.name + " (" + value(med.dosage) + ") has reached its scheduled time.", 13, ui.textSecondary, false), 0, 0);
+                add(card, dueBanner, 0, dp(12));
             }
             actionButton(card, due ? "Record outcome" : "View dose details", true, () -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
-            if (due && med.remindersEnabled) actionButton(card, "Remind me in 10 minutes", false, () -> snooze(row));
-            actionButton(card, "View medicine details", false, () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "home"; screen = "details"; render(); });
-        } else card.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
+            if (due && med.remindersEnabled) {
+                actionButton(card, "Remind me in 10 minutes", false, () -> snooze(row));
+            }
+            LinearLayout linkRow = horizontal();
+            textAction(linkRow, "View medicine details", () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "home"; screen = "details"; render(); });
+            card.addView(linkRow, matchWrap());
+        } else {
+            card.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
+        }
     }
 
     private void addDoseSummary(LinearLayout parent, DoseOccurrenceEntity row) {
         MedicationEntity med = findMedication(row.medicationId);
         if (med == null) return;
         LinearLayout item = horizontal();
-        item.addView(text(timeAt(row.scheduledAtEpochMs).format(TIME), 14, MUTED, false),
-                new LinearLayout.LayoutParams(-2, dp(48)));
-        TextView medText = text("  " + med.name + " · " + value(med.dosage), 14, INK, false);
-        item.addView(medText, new LinearLayout.LayoutParams(0, dp(48), 1));
-        chip(item, statusLabel(row.status), row.status.equals("TAKEN") ? SAGE : row.status.equals("MARKED_NOT_TAKEN") ? 0xfffbf1dc : LILAC);
-        item.setFocusable(true); item.setClickable(true); item.setContentDescription(med.name + " at " + timeAt(row.scheduledAtEpochMs).format(TIME) + ", " + statusLabel(row.status));
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setMinimumHeight(dp(56));
+        item.setPadding(0, dp(10), 0, dp(10));
+
+        TextView timeView = text(timeAt(row.scheduledAtEpochMs).format(TIME), 13, ui.textSecondary, true);
+        timeView.setSingleLine(true);
+        timeView.setMinWidth(dp(72));
+        LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(-2, -2);
+        timeLp.rightMargin = dp(10);
+        item.addView(timeView, timeLp);
+
+        LinearLayout info = vertical();
+        TextView medName = text(med.name, 15, ui.textPrimary, true);
+        medName.setMaxLines(1);
+        medName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        TextView medMeta = text(value(med.dosage) + " · " + value(med.dosageForm), 12, ui.textSecondary, false);
+        medMeta.setMaxLines(1);
+        medMeta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(medName);
+        info.addView(medMeta);
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, -2, 1);
+        infoLp.rightMargin = dp(8);
+        item.addView(info, infoLp);
+
+        statusPill(item, statusLabel(row.status), statusBgColor(row.status), statusFgColor(row.status));
+        item.setFocusable(true);
+        item.setClickable(true);
+        item.setContentDescription(med.name + " at " + timeAt(row.scheduledAtEpochMs).format(TIME) + ", " + statusLabel(row.status));
         item.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
-        add(parent, item, 0, dp(5));
+        add(parent, item, 0, dp(2));
     }
 
     private void addDoseHistoryCard(LinearLayout parent, DoseOccurrenceEntity row) {
-        LinearLayout card = vertical(); card.setPadding(dp(13), dp(12), dp(13), dp(12));
-        card.setBackground(round(row.status.equals("UNCONFIRMED") ? LILAC : SAGE, 14));
-        add(card, text(localParts(row.scheduledAtEpochMs).date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())) + " · " + timeAt(row.scheduledAtEpochMs).format(TIME), 14, MUTED, false), 0, dp(5));
-        add(card, text(statusLabel(row.status), 16, DEEP, true), 0, 0);
-        if (row.recordedAtEpochMs != null) add(card, text("Recorded " + timeAt(row.recordedAtEpochMs).format(TIME), 13, MUTED, false), 0, dp(3));
-        add(parent, card, 0, dp(8));
+        LinearLayout rowBox = horizontal();
+        rowBox.setPadding(dp(12), dp(11), dp(12), dp(11));
+        rowBox.setBackground(ui.rounded(ui.cream, 14));
+        LinearLayout left = vertical();
+        left.addView(text(localParts(row.scheduledAtEpochMs).date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())) + " · " + timeAt(row.scheduledAtEpochMs).format(TIME), 14, ui.textPrimary, true));
+        if (row.recordedAtEpochMs != null) {
+            left.addView(text("Recorded " + timeAt(row.recordedAtEpochMs).format(TIME), 12, ui.textMuted, false));
+        }
+        rowBox.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        statusPill(rowBox, statusLabel(row.status), statusBgColor(row.status), statusFgColor(row.status));
+        add(parent, rowBox, 0, dp(8));
     }
 
     private void metricPair(LinearLayout parent, AdherenceSummary summary) {
         LinearLayout metrics = horizontal();
         metrics.setGravity(Gravity.TOP);
+
         LinearLayout rate = vertical();
-        String rateValue = summary.hasRecordedOutcomes() ? String.format(Locale.getDefault(), "%.1f%%", summary.reportedTakingRatePercent().orElse(0)) : "—";
-        rate.addView(text(rateValue, 30, DEEP, true));
-        rate.addView(text("Reported-taking rate among recorded outcomes", 15, DEEP, true));
-        rate.addView(text(summary.hasRecordedOutcomes() ? summary.getTaken() + " of " + summary.getRecordedOutcomes() + " recorded outcomes" : "No outcomes recorded yet", 14, MUTED, false));
+        rate.setPadding(dp(12), dp(10), dp(12), dp(10));
+        rate.setBackground(ui.rounded(ui.cream, 14));
+        String rateValue = summary.hasRecordedOutcomes() ? String.format(Locale.getDefault(), "%.0f%%", summary.reportedTakingRatePercent().orElse(0)) : "—";
+        add(rate, text(rateValue, 26, ui.deepForest, true), 0, dp(2));
+        TextView rateLabel = text("Reported taking", 13, ui.textPrimary, true);
+        rateLabel.setMaxLines(1);
+        rateLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        add(rate, rateLabel, 0, dp(2));
+        rate.addView(text(summary.hasRecordedOutcomes() ? summary.getTaken() + " of " + summary.getRecordedOutcomes() + " recorded" : "No outcomes yet", 12, ui.textSecondary, false));
+
         LinearLayout coverage = vertical();
-        String coverageValue = summary.hasScheduledDoses() ? String.format(Locale.getDefault(), "%.1f%%", summary.recordingCoveragePercent().orElse(0)) : "—";
-        coverage.addView(text(coverageValue, 30, DEEP, true));
-        coverage.addView(text("Recording coverage", 15, DEEP, true));
-        coverage.addView(text(summary.getRecordedOutcomes() + " of " + summary.getEligibleDue() + " due doses", 14, MUTED, false));
-        metrics.addView(rate, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2, 1); cp.leftMargin = dp(8); metrics.addView(coverage, cp);
-        add(parent, metrics, 0, dp(11));
+        coverage.setPadding(dp(12), dp(10), dp(12), dp(10));
+        coverage.setBackground(ui.rounded(ui.cream, 14));
+        String coverageValue = summary.hasScheduledDoses() ? String.format(Locale.getDefault(), "%.0f%%", summary.recordingCoveragePercent().orElse(0)) : "—";
+        add(coverage, text(coverageValue, 26, ui.forestGreen, true), 0, dp(2));
+        TextView covLabel = text("Doses recorded", 13, ui.textPrimary, true);
+        covLabel.setMaxLines(1);
+        covLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        add(coverage, covLabel, 0, dp(2));
+        coverage.addView(text(summary.getRecordedOutcomes() + " of " + summary.getEligibleDue() + " due doses", 12, ui.textSecondary, false));
+
+        metrics.addView(rate, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -1, 1);
+        cp.leftMargin = dp(10);
+        metrics.addView(coverage, cp);
+        add(parent, metrics, 0, dp(12));
+    }
+
+    private void adherenceProgressBar(LinearLayout parent, AdherenceSummary summary) {
+        double pct = summary.hasRecordedOutcomes() ? summary.reportedTakingRatePercent().orElse(0) : 0;
+        int clamped = Math.max(0, Math.min(100, (int) Math.round(pct)));
+        FrameLayout track = new FrameLayout(this);
+        track.setBackground(ui.roundedBorder(ui.softSage, ui.divider, 1, 8));
+        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(-1, dp(10));
+        trackParams.bottomMargin = dp(12);
+        if (clamped > 0) {
+            LinearLayout row = horizontal();
+            View fill = new View(this);
+            fill.setBackground(ui.rounded(ui.success, 8));
+            row.addView(fill, new LinearLayout.LayoutParams(0, dp(10), clamped));
+            if (clamped < 100) {
+                row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(10), 100 - clamped));
+            }
+            track.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        }
+        parent.addView(track, trackParams);
+    }
+
+    private void compactSummaryPills(LinearLayout parent, AdherenceSummary summary) {
+        LinearLayout row = horizontal();
+        statusPill(row, "Taken " + summary.getTaken(), ui.takenSurface, ui.deepForest);
+        View g1 = new View(this);
+        row.addView(g1, new LinearLayout.LayoutParams(dp(6), 1));
+        statusPill(row, "Not taken " + summary.getMarkedNotTaken(), ui.missedSurface, ui.textPrimary);
+        View g2 = new View(this);
+        row.addView(g2, new LinearLayout.LayoutParams(dp(6), 1));
+        statusPill(row, "Open " + summary.getUnconfirmed(), ui.neutralSurface, ui.textSecondary);
+        add(parent, row, 0, dp(10));
+    }
+
+    private void statusPill(LinearLayout parent, String label, int bgColor, int fgColor) {
+        TextView pill = text(label, 12, fgColor, true);
+        pill.setSingleLine(true);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(9), dp(5), dp(9), dp(5));
+        pill.setBackground(ui.rounded(bgColor, 999));
+        parent.addView(pill, new LinearLayout.LayoutParams(-2, -2));
+    }
+
+    private int statusBgColor(String status) {
+        if ("TAKEN".equals(status)) return ui.mint;
+        if ("MARKED_NOT_TAKEN".equals(status)) return ui.missedSurface;
+        return ui.neutralSurface;
+    }
+
+    private int statusFgColor(String status) {
+        if ("TAKEN".equals(status)) return ui.deepForest;
+        if ("MARKED_NOT_TAKEN".equals(status)) return ui.textPrimary;
+        return ui.textSecondary;
+    }
+
+    private void addHairline(LinearLayout parent) {
+        View line = new View(this);
+        line.setBackgroundColor(ui.divider);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(1));
+        lp.topMargin = dp(4);
+        lp.bottomMargin = dp(4);
+        parent.addView(line, lp);
     }
 
     private void countRow(LinearLayout parent, String label, int count, int color) {
-        LinearLayout row = horizontal(); row.setPadding(dp(10), dp(8), dp(10), dp(8)); row.setBackground(round(color, 10));
-        row.addView(text(label, 15, INK, false), new LinearLayout.LayoutParams(0, dp(32), 1));
-        TextView n = text(String.valueOf(count), 16, DEEP, true); n.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL); row.addView(n);
-        add(parent, row, 0, dp(5));
+        LinearLayout row = horizontal();
+        row.setPadding(dp(12), dp(9), dp(12), dp(9));
+        row.setBackground(ui.rounded(color, 12));
+        row.addView(text(label, 14, ui.textPrimary, false), new LinearLayout.LayoutParams(0, dp(28), 1));
+        TextView n = text(String.valueOf(count), 15, ui.deepForest, true);
+        n.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        row.addView(n);
+        add(parent, row, 0, dp(6));
     }
 
     private void infoCard(LinearLayout parent, String title, String message) {
-        LinearLayout card = vertical(); card.setPadding(dp(16), dp(15), dp(16), dp(15)); card.setBackground(round(0xffeff6f0, 18));
-        add(card, text(title, 17, DEEP, true), 0, dp(6)); add(card, text(message, 14, INK, false), 0, 0);
+        LinearLayout card = vertical();
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(ui.rounded(ui.softSage, 18));
+        add(card, text(title, 16, ui.deepForest, true), 0, dp(4));
+        add(card, text(message, 14, ui.textSecondary, false), 0, 0);
         add(parent, card, 0, dp(12));
     }
 
     // Creates and attaches the card; callers add content to it and must not attach it again.
     private LinearLayout whiteCard(LinearLayout parent) {
-        LinearLayout card = vertical(); card.setPadding(dp(16), dp(14), dp(16), dp(14)); card.setBackground(round(WHITE, 18)); card.setElevation(dp(1));
-        add(parent, card, 0, dp(12)); return card;
+        LinearLayout card = vertical();
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(ui.rounded(ui.surface, 20));
+        card.setElevation(dp(1));
+        add(parent, card, 0, dp(14));
+        return card;
     }
 
     private void sectionHeading(LinearLayout parent, String title, @Nullable String trailing) {
-        LinearLayout row = horizontal(); TextView left = text(title, 16, DEEP, true); row.addView(left, new LinearLayout.LayoutParams(0, dp(44), 1));
-        if (trailing != null) { TextView right = text(trailing, 13, MUTED, false); right.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL); row.addView(right); }
-        add(parent, row, 0, dp(4));
+        LinearLayout row = horizontal();
+        row.setPadding(0, dp(6), 0, dp(2));
+        TextView left = text(title, 16, ui.deepForest, true);
+        row.addView(left, new LinearLayout.LayoutParams(0, dp(36), 1));
+        if (trailing != null) {
+            TextView right = text(trailing, 13, ui.textSecondary, false);
+            right.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+            row.addView(right);
+        }
+        add(parent, row, 0, dp(6));
     }
 
     private void labelValue(LinearLayout parent, String label, String value) {
-        add(parent, text(label, 14, MUTED, false), 0, dp(7));
-        add(parent, text(value, 16, INK, true), 0, dp(1));
+        add(parent, text(label, 13, ui.textMuted, false), 0, dp(2));
+        add(parent, text(value, 15, ui.textPrimary, true), 0, dp(10));
     }
 
     private void addText(LinearLayout parent, String value, int size, int color, boolean bold, int left, int bottom) {
@@ -1949,44 +2396,70 @@ public final class MainActivity extends Activity {
     }
 
     private void chip(LinearLayout parent, String value, int color) {
-        TextView chip = text(value, 12, color == DEEP || color == TEAL || color == SUCCESS ? WHITE : INK, true);
-        chip.setGravity(Gravity.CENTER); chip.setPadding(dp(10), dp(5), dp(10), dp(5)); chip.setMinHeight(dp(32)); chip.setBackground(round(color, 18));
+        boolean dark = color == ui.deepForest || color == ui.forestGreen || color == ui.success;
+        TextView chip = text(value, 12, dark ? ui.surface : ui.textPrimary, true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(12), dp(5), dp(12), dp(5));
+        chip.setMinHeight(dp(32));
+        chip.setBackground(ui.rounded(color, 999));
         parent.addView(chip, new LinearLayout.LayoutParams(-2, dp(34)));
     }
 
     private void actionButton(LinearLayout parent, String label, boolean primary, Runnable action) {
-        Button button = baseButton(label, primary); button.setOnClickListener(v -> action.run());
+        Button button = baseButton(label, primary);
+        button.setOnClickListener(v -> action.run());
         add(parent, button, 0, dp(8));
     }
 
     private Button baseButton(String label, boolean primary) {
         Button button = new Button(this);
-        button.setAllCaps(false); button.setText(label); button.setTextSize(15 * textScale); button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(primary ? WHITE : DEEP); button.setMinHeight(dp(52)); button.setPadding(dp(12), dp(8), dp(12), dp(8));
-        button.setBackground(round(primary ? DEEP : SAGE, 13));
-        button.setStateListAnimator(null); button.setFocusable(true); button.setContentDescription(label);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setTextSize(15 * textScale);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setTextColor(primary ? ui.surface : ui.forestGreen);
+        button.setMinHeight(dp(50));
+        button.setPadding(dp(14), dp(8), dp(14), dp(8));
+        button.setBackgroundResource(primary ? R.drawable.bg_button_primary : R.drawable.bg_button_secondary);
+        button.setStateListAnimator(null);
+        button.setFocusable(true);
+        button.setContentDescription(label);
         return button;
     }
 
     private void textAction(LinearLayout parent, String label, Runnable action) {
-        TextView button = text(label, 13, TEAL, true); button.setGravity(Gravity.CENTER); button.setMinimumHeight(dp(48)); button.setPadding(dp(5), 0, dp(8), 0); button.setFocusable(true); button.setClickable(true); button.setContentDescription(label);
-        button.setOnClickListener(v -> action.run()); parent.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView button = text(label, 13, ui.forestGreen, true);
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(dp(44));
+        button.setPadding(dp(6), 0, dp(6), 0);
+        button.setFocusable(true);
+        button.setClickable(true);
+        button.setContentDescription(label);
+        button.setOnClickListener(v -> action.run());
+        parent.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void showChoiceDialog(String title, String[] options, java.util.function.IntConsumer onSelect) {
+        new AlertDialog.Builder(this, R.style.MedoraAlertDialog)
+                .setTitle(title)
+                .setItems(options, (d, which) -> onSelect.accept(which))
+                .show();
     }
 
     private void showDesignDialog(String title, String message, String primaryLabel, String secondaryLabel,
                                   Runnable primaryAction, @Nullable Runnable secondaryAction) {
         Dialog dialog = new Dialog(this);
         FrameLayout backdrop = new FrameLayout(this);
-        backdrop.setBackgroundColor(DEEP);
+        backdrop.setBackgroundColor(0x66174638);
         LinearLayout card = vertical();
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        card.setBackground(round(WHITE, 18));
-        add(card, text(title, 22, DEEP, true), 0, dp(10));
-        add(card, text(message, 15, INK, false), 0, dp(14));
+        card.setPadding(dp(20), dp(20), dp(20), dp(20));
+        card.setBackground(ui.rounded(ui.surface, 22));
+        add(card, text(title, 20, ui.deepForest, true), 0, dp(8));
+        add(card, text(message, 14, ui.textSecondary, false), 0, dp(16));
         actionButton(card, primaryLabel, true, () -> { dialog.dismiss(); if (primaryAction != null) primaryAction.run(); });
         actionButton(card, secondaryLabel, false, () -> { dialog.dismiss(); if (secondaryAction != null) secondaryAction.run(); });
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-        cp.setMargins(dp(18), dp(18), dp(18), dp(18));
+        cp.setMargins(dp(20), dp(20), dp(20), dp(20));
         backdrop.addView(card, cp);
         dialog.setContentView(backdrop);
         dialog.setCanceledOnTouchOutside(false);
@@ -2003,7 +2476,16 @@ public final class MainActivity extends Activity {
     }
 
     private EditText field(String hint, int inputType, @Nullable String value) {
-        EditText input = new EditText(this); input.setTextSize(16 * textScale); input.setTextColor(INK); input.setHintTextColor(MUTED); input.setHint(hint); input.setSingleLine(true); input.setInputType(inputType); input.setPadding(dp(12), dp(9), dp(12), dp(9)); input.setMinHeight(dp(52)); input.setBackground(round(WHITE, 12));
+        EditText input = new EditText(this);
+        input.setTextSize(15 * textScale);
+        input.setTextColor(ui.textPrimary);
+        input.setHintTextColor(ui.textMuted);
+        input.setHint(hint);
+        input.setSingleLine(true);
+        input.setInputType(inputType);
+        input.setPadding(dp(14), dp(10), dp(14), dp(10));
+        input.setMinHeight(dp(50));
+        input.setBackgroundResource(R.drawable.bg_medora_input);
         if (value != null) input.setText(value);
         input.setContentDescription(hint);
         return input;
@@ -2017,9 +2499,12 @@ public final class MainActivity extends Activity {
     private LinearLayout vertical() { LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL); return col; }
     private void add(LinearLayout parent, View child, int left, int bottom) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.leftMargin = dp(left); p.bottomMargin = dp(bottom); parent.addView(child, p); }
     private LinearLayout.LayoutParams matchWrap() { return new LinearLayout.LayoutParams(-1, -2); }
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private GradientDrawable round(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); if (color == WHITE) d.setStroke(dp(1), LINE); return d; }
-    private GradientDrawable circle(int color) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setShape(GradientDrawable.OVAL); return d; }
+    private int dp(int value) { return ui.dp(value); }
+    private GradientDrawable round(int color, int radius) {
+        if (color == ui.surface) return ui.roundedBorder(color, ui.divider, 1, radius);
+        return ui.rounded(color, radius);
+    }
+    private GradientDrawable circle(int color) { return ui.circle(color); }
     private String value(String value) { return value == null || value.trim().isEmpty() ? "Not specified" : value; }
     private String stockUnit(String form) { return "Liquid".equalsIgnoreCase(form) ? "bottles" : "Capsule".equalsIgnoreCase(form) ? "capsules" : "tablets"; }
     private String statusLabel(String raw) { if ("TAKEN".equals(raw)) return "Taken"; if ("MARKED_NOT_TAKEN".equals(raw)) return "Did not take"; return "Not recorded"; }

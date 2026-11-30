@@ -30,7 +30,7 @@
             android:launchMode="singleTop"
             android:showOnLockScreen="true"
             android:turnScreenOn="true"
-            android:theme="@style/MedoraTheme.Loading" />
+            android:theme="@style/MedoraTheme.Alarm" />
         <receiver android:name=".reminder.ReminderReceiver" android:exported="false" />
         <receiver android:name=".reminder.RefillReminderReceiver" android:exported="false" />
         <receiver android:name=".reminder.ReminderRescheduleReceiver" android:exported="true">
