@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_loading_gradient"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:id="@+id/alarm_root"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingStart="24dp"
+        android:paddingTop="28dp"
+        android:paddingEnd="24dp"
+        android:paddingBottom="28dp">
+
+        <!-- Top alarm status pill -->
+        <TextView
+            android:id="@+id/alarm_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_alarm_due_pill"
+            android:letterSpacing="0.08"
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="8dp"
+            android:text="MEDORA ALARM  ·  DUE NOW"
+            android:textColor="@color/medora_amber"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <!-- Pulsing alarm emblem -->
+        <FrameLayout
+            android:layout_width="136dp"
+            android:layout_height="136dp"
+            android:layout_marginTop="20dp"
+            android:layout_marginBottom="16dp">
+
+            <View
+                android:id="@+id/alarm_halo_outer"
+                android:layout_width="136dp"
+                android:layout_height="136dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_loading_halo" />
+
+            <View
+                android:id="@+id/alarm_halo_inner"
+                android:layout_width="104dp"
+                android:layout_height="104dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_loading_halo" />
+
+            <FrameLayout
+                android:layout_width="78dp"
+                android:layout_height="78dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_loading_badge"
+                android:elevation="4dp">
+
+                <ImageView
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_medora_mark" />
+            </FrameLayout>
+        </FrameLayout>
+
+        <!-- Prompt headline e.g. "Use this tablet now" -->
+        <TextView
+            android:id="@+id/alarm_action_prompt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingBottom="6dp"
+            android:text="Use this tablet now"
+            android:textColor="@color/medora_canvas"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/alarm_time_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingBottom="22dp"
+            android:text="Scheduled for now"
+            android:textColor="@color/medora_sage"
+            android:textSize="16sp" />
+
+        <!-- Prominent medicine card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="22dp"
+            android:background="@drawable/bg_medora_card"
+            android:elevation="4dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="22dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.1"
+                android:paddingBottom="8dp"
+                android:text="SCHEDULED MEDICINE"
+                android:textColor="@color/medora_teal"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/alarm_med_name"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingBottom="6dp"
+                android:textColor="@color/medora_deep_teal"
+                android:textSize="28sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/alarm_med_dosage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:paddingBottom="12dp"
+                android:textColor="@color/medora_ink"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:lineSpacingExtra="2dp"
+                android:text="Follow your prescription instructions. Choose an action below to silence the alarm and record your dose."
+                android:textColor="@color/medora_muted"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <!-- Primary Action: I took it -->
+        <Button
+            android:id="@+id/alarm_taken_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_alarm_take_button"
+            android:minHeight="58dp"
+            android:stateListAnimator="@null"
+            android:text="I took it"
+            android:textAllCaps="false"
+            android:textColor="@color/medora_deep_teal_dark"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <!-- Snooze 10 minutes -->
+        <Button
+            android:id="@+id/alarm_snooze_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_button_secondary"
+            android:minHeight="54dp"
+            android:stateListAnimator="@null"
+            android:text="Snooze 10 minutes"
+            android:textAllCaps="false"
+            android:textColor="@color/medora_deep_teal"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <!-- Did not take -->
+        <Button
+            android:id="@+id/alarm_not_taken_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_alarm_secondary_button"
+            android:minHeight="52dp"
+            android:stateListAnimator="@null"
+            android:text="I did not take it"
+            android:textAllCaps="false"
+            android:textColor="@color/medora_canvas"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <!-- Dismiss -->
+        <Button
+            android:id="@+id/alarm_dismiss_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@android:color/transparent"
+            android:minHeight="48dp"
+            android:stateListAnimator="@null"
+            android:text="Dismiss · Keep not recorded"
+            android:textAllCaps="false"
+            android:textColor="@color/medora_sage"
+            android:textSize="14sp" />
+    </LinearLayout>
+</ScrollView>

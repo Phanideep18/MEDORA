@@ -3,6 +3,8 @@ package com.medora.app;
 import com.medora.app.data.InMemoryDoseOutcomeRepository;
 import com.medora.app.domain.AdherenceCalculator;
 import com.medora.app.domain.AdherenceSummary;
+import com.medora.app.domain.AuthInputValidator;
+import com.medora.app.domain.AuthLaunchRouter;
 import com.medora.app.domain.DoseOccurrence;
 import com.medora.app.domain.DoseStatus;
 import com.medora.app.domain.DoseOutcomeMergePolicy;
@@ -40,7 +42,9 @@ public final class CoreTestSuite {
         run("stock estimate subtracts only reported taken doses after its baseline", CoreTestSuite::stockEstimate);
         run("cloud merge keeps recorded reports over unconfirmed copies", CoreTestSuite::cloudOutcomeMerge);
         run("stock quantities reject negative, malformed, and overflow input", CoreTestSuite::quantityParsing);
-        System.out.println("Core tests passed: " + passed + "/15");
+        run("auth input validator validates sign-in, registration, and reset inputs", CoreTestSuite::authValidation);
+        run("auth launch router blocks unauthenticated dashboard entry", CoreTestSuite::authRouting);
+        System.out.println("Core tests passed: " + passed + "/17");
     }
 
     private static void run(String name, Runnable test) {
@@ -208,5 +212,30 @@ public final class CoreTestSuite {
         check(!NonNegativeQuantityParser.parse("1.5").isPresent(), "fractional quantities must be rejected");
         check(!NonNegativeQuantityParser.parse("999999999999999").isPresent(), "overflow quantities must be rejected");
         check(!NonNegativeQuantityParser.parse(" ").isPresent(), "blank quantity is optional/absent");
+    }
+
+    private static void authValidation() {
+        check(!AuthInputValidator.validateSignIn("", "secret1").valid, "empty email rejected");
+        check(!AuthInputValidator.validateSignIn("not-an-email", "secret1").valid, "bad email rejected");
+        eq(AuthInputValidator.Field.PASSWORD, AuthInputValidator.validateSignIn("user@medora.app", "").invalidField);
+        AuthInputValidator.ValidationResult signInOk = AuthInputValidator.validateSignIn(" user@medora.app ", "pass");
+        check(signInOk.valid, "valid sign-in accepted");
+        eq("user@medora.app", signInOk.normalizedEmail);
+
+        eq(AuthInputValidator.Field.PASSWORD,
+                AuthInputValidator.validateCreateAccount("user@medora.app", "12345", "12345").invalidField);
+        eq(AuthInputValidator.Field.CONFIRM_PASSWORD,
+                AuthInputValidator.validateCreateAccount("user@medora.app", "secret1", "secret2").invalidField);
+        check(AuthInputValidator.validateCreateAccount("user@medora.app", "secret1", "secret1").valid,
+                "valid registration accepted");
+    }
+
+    private static void authRouting() {
+        eq(AuthLaunchRouter.Destination.AUTH, AuthLaunchRouter.routeFromEntry(false));
+        eq(AuthLaunchRouter.Destination.LOADING, AuthLaunchRouter.routeFromEntry(true));
+        eq(AuthLaunchRouter.Destination.AUTH, AuthLaunchRouter.routeFromDashboardEntry(false, false));
+        eq(AuthLaunchRouter.Destination.AUTH, AuthLaunchRouter.routeFromDashboardEntry(false, true));
+        eq(AuthLaunchRouter.Destination.LOADING, AuthLaunchRouter.routeFromDashboardEntry(true, false));
+        eq(AuthLaunchRouter.Destination.DASHBOARD, AuthLaunchRouter.routeFromDashboardEntry(true, true));
     }
 }

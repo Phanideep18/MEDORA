@@ -10,4 +10,12 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">@color/medora_canvas</item>
     </style>
+
+    <style name="MedoraTheme.Loading" parent="MedoraTheme">
+        <item name="android:statusBarColor">@color/medora_deep_teal</item>
+        <item name="android:navigationBarColor">@color/medora_deep_teal_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/medora_deep_teal</item>
+    </style>
 </resources>

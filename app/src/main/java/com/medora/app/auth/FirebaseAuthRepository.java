@@ -5,14 +5,22 @@ import android.content.Context;
 import androidx.annotation.Nullable;
 
 import com.google.firebase.FirebaseApp;
+import com.google.firebase.FirebaseNetworkException;
+import com.google.firebase.FirebaseTooManyRequestsException;
 import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseAuthException;
 import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.auth.UserProfileChangeRequest;
 
-/** Firebase email/password account operations. Local medication use does not depend on sign-in. */
+import java.util.HashSet;
+import java.util.Set;
+
+/** Firebase email/password account operations and listener deduplication. */
 public final class FirebaseAuthRepository {
     public interface Callback { void complete(boolean success, String message); }
 
     @Nullable private final FirebaseAuth auth;
+    private final Set<FirebaseAuth.AuthStateListener> registeredListeners = new HashSet<>();
 
     public FirebaseAuthRepository(Context context) {
         FirebaseAuth initialized = null;
@@ -20,38 +28,91 @@ public final class FirebaseAuthRepository {
             FirebaseApp app = FirebaseApp.initializeApp(context.getApplicationContext());
             if (app != null) initialized = FirebaseAuth.getInstance(app);
         } catch (RuntimeException ignored) {
-            // A missing Firebase project configuration must not prevent local MEDORA use.
+            // Handled via isConfigured() so missing Firebase config surfaces cleanly in UI.
         }
         auth = initialized;
     }
 
     public boolean isConfigured() { return auth != null; }
+
     @Nullable public FirebaseUser currentUser() { return auth == null ? null : auth.getCurrentUser(); }
 
+    public synchronized void addAuthStateListener(FirebaseAuth.AuthStateListener listener) {
+        if (auth == null || listener == null || registeredListeners.contains(listener)) return;
+        registeredListeners.add(listener);
+        auth.addAuthStateListener(listener);
+    }
+
+    public synchronized void removeAuthStateListener(FirebaseAuth.AuthStateListener listener) {
+        if (auth == null || listener == null || !registeredListeners.remove(listener)) return;
+        auth.removeAuthStateListener(listener);
+    }
+
     public void createAccount(String email, String password, Callback callback) {
-        if (auth == null) { callback.complete(false, "Firebase is not configured for this app yet."); return; }
+        createAccount(email, password, null, callback);
+    }
+
+    public void createAccount(String email, String password, @Nullable String displayName, Callback callback) {
+        if (auth == null) {
+            callback.complete(false, "Firebase is not configured for this app yet.");
+            return;
+        }
         auth.createUserWithEmailAndPassword(email, password).addOnCompleteListener(task -> {
-            if (!task.isSuccessful()) { callback.complete(false, messageFor(task.getException())); return; }
+            if (task.isCanceled()) {
+                callback.complete(false, "Account creation was canceled. Please try again.");
+                return;
+            }
+            if (!task.isSuccessful()) {
+                callback.complete(false, messageFor(task.getException()));
+                return;
+            }
             FirebaseUser user = auth.getCurrentUser();
-            if (user == null) { callback.complete(false, "The account was created, but MEDORA could not load it. Sign in again."); return; }
-            user.sendEmailVerification().addOnCompleteListener(verification -> {
-                if (verification.isSuccessful()) {
-                    callback.complete(true, "Account created. Open the verification email before using cloud features.");
-                } else {
-                    callback.complete(true, "Account created, but the verification email could not be sent. Use Resend verification from this screen.");
-                }
-            });
+            if (user == null) {
+                callback.complete(false, "The account was created, but MEDORA could not load it. Sign in again.");
+                return;
+            }
+            String trimmedName = displayName == null ? "" : displayName.trim();
+            if (!trimmedName.isEmpty()) {
+                UserProfileChangeRequest profile = new UserProfileChangeRequest.Builder()
+                        .setDisplayName(trimmedName)
+                        .build();
+                user.updateProfile(profile).addOnCompleteListener(ignored -> sendInitialVerification(user, callback));
+            } else {
+                sendInitialVerification(user, callback);
+            }
+        });
+    }
+
+    private void sendInitialVerification(FirebaseUser user, Callback callback) {
+        user.sendEmailVerification().addOnCompleteListener(verification -> {
+            if (verification.isSuccessful()) {
+                callback.complete(true, "Account created. Open the verification email before using cloud features.");
+            } else {
+                callback.complete(true, "Account created, but the verification email could not be sent. Use Resend verification from Profile → Firebase account.");
+            }
         });
     }
 
     public void signIn(String email, String password, Callback callback) {
-        if (auth == null) { callback.complete(false, "Firebase is not configured for this app yet."); return; }
+        if (auth == null) {
+            callback.complete(false, "Firebase is not configured for this app yet.");
+            return;
+        }
         auth.signInWithEmailAndPassword(email, password).addOnCompleteListener(task -> {
-            if (!task.isSuccessful()) { callback.complete(false, messageFor(task.getException())); return; }
+            if (task.isCanceled()) {
+                callback.complete(false, "Sign-in was canceled. Please try again.");
+                return;
+            }
+            if (!task.isSuccessful()) {
+                callback.complete(false, messageFor(task.getException()));
+                return;
+            }
             FirebaseUser user = auth.getCurrentUser();
-            callback.complete(user != null, user == null ? "Sign-in succeeded, but the account could not be loaded. Try again." :
-                    user.isEmailVerified() ? "You are signed in. Your local medicines remain on this device." :
-                            "You are signed in, but your email is not verified. Verify it before using cloud features.");
+            callback.complete(user != null, user == null
+                    ? "Sign-in succeeded, but the account could not be loaded. Try again."
+                    : user.isEmailVerified()
+                    ? "You are signed in."
+                    : "You are signed in, but your email is not verified. Verify it before using cloud features.");
         });
     }
 
@@ -65,8 +126,16 @@ public final class FirebaseAuthRepository {
 
     public void sendPasswordReset(String email, Callback callback) {
         if (auth == null) { callback.complete(false, "Firebase is not configured for this app yet."); return; }
-        auth.sendPasswordResetEmail(email).addOnCompleteListener(task -> callback.complete(task.isSuccessful(),
-                task.isSuccessful() ? "Password reset email sent. Check your inbox and spam folder." : messageFor(task.getException())));
+        auth.sendPasswordResetEmail(email).addOnCompleteListener(task -> {
+            if (task.isCanceled()) {
+                callback.complete(false, "Password reset request was canceled. Try again.");
+                return;
+            }
+            callback.complete(task.isSuccessful(),
+                    task.isSuccessful()
+                            ? "Password reset email sent to " + email + ". Check your inbox and spam folder."
+                            : messageFor(task.getException()));
+        });
     }
 
     public void refreshVerification(Callback callback) {
@@ -84,12 +153,19 @@ public final class FirebaseAuthRepository {
     public void signOut() { if (auth != null) auth.signOut(); }
 
     private static String messageFor(@Nullable Exception error) {
-        String code = error instanceof com.google.firebase.auth.FirebaseAuthException
-                ? ((com.google.firebase.auth.FirebaseAuthException) error).getErrorCode() : "";
+        if (error instanceof FirebaseNetworkException) {
+            return "Could not reach Firebase. Check your internet connection and try again.";
+        }
+        if (error instanceof FirebaseTooManyRequestsException) {
+            return "Too many attempts. Wait a little and try again.";
+        }
+        String code = error instanceof FirebaseAuthException
+                ? ((FirebaseAuthException) error).getErrorCode() : "";
         switch (code) {
             case "ERROR_INVALID_EMAIL": return "Enter a valid email address.";
             case "ERROR_EMAIL_ALREADY_IN_USE": return "An account already uses this email. Try signing in.";
             case "ERROR_WEAK_PASSWORD": return "Choose a stronger password with at least 6 characters.";
+            case "ERROR_USER_DISABLED": return "This account has been disabled. Contact support for help.";
             case "ERROR_USER_NOT_FOUND":
             case "ERROR_WRONG_PASSWORD":
             case "ERROR_INVALID_CREDENTIAL": return "Email or password is incorrect.";

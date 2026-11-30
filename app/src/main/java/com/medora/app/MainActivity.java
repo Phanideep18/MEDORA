@@ -35,9 +35,14 @@ import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 
+import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
+import com.medora.app.auth.AuthActivity;
 import com.medora.app.auth.FirebaseAuthRepository;
+import com.medora.app.data.MedoraAppInitializer;
 import com.medora.app.data.cloud.FirestoreSyncRepository;
+import com.medora.app.domain.AuthLaunchRouter;
+import com.medora.app.ui.MedoraLoadingActivity;
 import com.medora.app.data.room.DoseOccurrenceEntity;
 import com.medora.app.data.export.DoseHistoryPdfExporter;
 import com.medora.app.data.room.MedicationDao;
@@ -103,6 +108,7 @@ public final class MainActivity extends Activity {
     private LinearLayout navigation;
     private String screen = "home";
     private String formReturnScreen = "medicines";
+    private String detailsReturnScreen = "medicines";
     private String selectedMedicationId;
     private String selectedOccurrenceId;
     private String editingMedicationId;
@@ -113,7 +119,21 @@ public final class MainActivity extends Activity {
     private FirebaseAuthRepository firebaseAuthRepository;
     private FirestoreSyncRepository firestoreSyncRepository;
     private boolean cloudSyncInProgress;
-    private String accountEmail = "";
+    private boolean authRedirecting;
+    private boolean liveRefreshReceiverRegistered;
+    private final android.os.Handler dueRefreshHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final BroadcastReceiver liveRefreshReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (dao != null && "home".equals(screen) && !isFinishing() && !isDestroyed()) {
+                refreshData(false);
+            }
+        }
+    };
+    private final FirebaseAuth.AuthStateListener authStateListener = auth -> {
+        if (auth.getCurrentUser() == null && !isFinishing() && !isDestroyed()) {
+            runOnUiThread(() -> redirectToAuth(null));
+        }
+    };
     private String accountNotice;
     private float textScale = 1.0f;
     private final BroadcastReceiver exactAlarmStateReceiver = new BroadcastReceiver() {
@@ -131,6 +151,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(@Nullable Bundle state) {
         super.onCreate(state);
+        if (!ensureAuthenticatedEntry()) return;
+
         getWindow().setStatusBarColor(CANVAS);
         getWindow().setNavigationBarColor(CANVAS);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -153,8 +175,7 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(exactAlarmStateReceiver, exactFilter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(exactAlarmStateReceiver, exactFilter);
         exactAlarmReceiverRegistered = true;
-        String launchedForOccurrence = getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
-        if (launchedForOccurrence != null) { selectedOccurrenceId = launchedForOccurrence; screen = "record"; }
+        applyLaunchIntent(getIntent());
         buildNavigation();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -162,6 +183,100 @@ public final class MainActivity extends Activity {
             backCallbackRegistered = true;
         }
         refreshData();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        authRepository().addAuthStateListener(authStateListener);
+        if (authRepository().currentUser() == null) {
+            redirectToAuth(null);
+            return;
+        }
+        if (!liveRefreshReceiverRegistered) {
+            IntentFilter liveFilter = new IntentFilter(ReminderReceiver.ACTION_ALARM_FIRED);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(liveRefreshReceiver, liveFilter, RECEIVER_NOT_EXPORTED);
+            else registerReceiver(liveRefreshReceiver, liveFilter);
+            liveRefreshReceiverRegistered = true;
+        }
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        dueRefreshHandler.removeCallbacksAndMessages(null);
+        authRepository().removeAuthStateListener(authStateListener);
+        if (liveRefreshReceiverRegistered) {
+            unregisterReceiver(liveRefreshReceiver);
+            liveRefreshReceiverRegistered = false;
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!ensureAuthenticatedEntry()) return;
+        applyLaunchIntent(intent);
+        if (dao != null) refreshData();
+    }
+
+    private void applyLaunchIntent(@Nullable Intent intent) {
+        if (intent == null) return;
+        String launchedForOccurrence = intent.getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
+        if (launchedForOccurrence != null) {
+            selectedOccurrenceId = launchedForOccurrence;
+            screen = "record";
+        }
+        String incomingNotice = intent.getStringExtra(AuthActivity.EXTRA_ACCOUNT_NOTICE);
+        if (incomingNotice != null && !incomingNotice.trim().isEmpty()) {
+            accountNotice = incomingNotice;
+        }
+    }
+
+    private boolean ensureAuthenticatedEntry() {
+        FirebaseUser user = authRepository().currentUser();
+        AuthLaunchRouter.Destination destination = AuthLaunchRouter.routeFromDashboardEntry(
+                user != null,
+                MedoraAppInitializer.isInitializedFor(user == null ? null : user.getUid()));
+        if (destination == AuthLaunchRouter.Destination.AUTH) {
+            redirectToAuth(null);
+            return false;
+        }
+        if (destination == AuthLaunchRouter.Destination.LOADING) {
+            redirectToLoading();
+            return false;
+        }
+        return true;
+    }
+
+    private void redirectToLoading() {
+        if (authRedirecting || isFinishing()) return;
+        authRedirecting = true;
+        Intent next = new Intent(this, MedoraLoadingActivity.class);
+        String occurrenceId = getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
+        if (occurrenceId != null) next.putExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID, occurrenceId);
+        String notice = getIntent().getStringExtra(AuthActivity.EXTRA_ACCOUNT_NOTICE);
+        if (notice != null) next.putExtra(AuthActivity.EXTRA_ACCOUNT_NOTICE, notice);
+        next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(next);
+        finish();
+    }
+
+    private void redirectToAuth(@Nullable String notice) {
+        if (authRedirecting || isFinishing()) return;
+        authRedirecting = true;
+        Intent authIntent = new Intent(this, AuthActivity.class);
+        String occurrenceId = getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
+        if (occurrenceId != null) authIntent.putExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID, occurrenceId);
+        if (notice != null && !notice.trim().isEmpty()) authIntent.putExtra(AuthActivity.EXTRA_AUTH_NOTICE, notice);
+        authIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(authIntent);
+        finish();
+    }
+
+    private void performSignOut(String notice) {
+        authRepository().removeAuthStateListener(authStateListener);
+        authRepository().signOut();
+        MedoraAppInitializer.reset();
+        redirectToAuth(notice);
     }
 
     @Override protected void onDestroy() {
@@ -189,7 +304,7 @@ public final class MainActivity extends Activity {
                 screen = formReturnScreen;
                 break;
             case "details":
-                screen = "medicines";
+                screen = detailsReturnScreen;
                 selectedMedicationId = null;
                 break;
             case "history":
@@ -217,6 +332,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (!ensureAuthenticatedEntry()) return;
         if (dao != null) refreshData();
     }
 
@@ -291,6 +407,10 @@ public final class MainActivity extends Activity {
     private void refreshData() { refreshData(true); }
 
     private void refreshData(boolean allowAutomaticCloudSync) {
+        if (authRepository().currentUser() == null) {
+            redirectToAuth(null);
+            return;
+        }
         io.execute(() -> {
             LocalDate today = LocalDate.now();
             ZoneId zone = ZoneId.systemDefault();
@@ -314,12 +434,6 @@ public final class MainActivity extends Activity {
             }
             Snapshot loaded = new Snapshot();
             loaded.medications = dao.allMedications();
-            android.content.SharedPreferences preferences = getPreferences(MODE_PRIVATE);
-            boolean setupComplete = preferences.getBoolean("setup_complete", false);
-            if (!setupComplete && !loaded.medications.isEmpty()) {
-                preferences.edit().putBoolean("setup_complete", true).apply();
-                setupComplete = true;
-            }
             for (MedicationEntity med : loaded.medications) {
                 List<MedicationScheduleEntity> schedules = dao.activeSchedules(med.medicationId);
                 loaded.schedules.put(med.medicationId, schedules);
@@ -351,7 +465,8 @@ public final class MainActivity extends Activity {
             Map<String,MedicationEntity> medsById = new HashMap<>();
             for (MedicationEntity med : loaded.medications) medsById.put(med.medicationId, med);
             long alarmHorizon = today.plusDays(14).atStartOfDay(zone).toInstant().toEpochMilli();
-            for (DoseOccurrenceEntity occurrence : dao.plannedOccurrences(dayStart, alarmHorizon)) {
+            loaded.upcomingOccurrences = dao.plannedOccurrences(dayStart, alarmHorizon);
+            for (DoseOccurrenceEntity occurrence : loaded.upcomingOccurrences) {
                 MedicationEntity med = medsById.get(occurrence.medicationId);
                 if (med != null && med.remindersEnabled) ReminderScheduler.schedule(getApplicationContext(), occurrence, med);
                 if (loaded.nextScheduledOccurrence == null && occurrence.scheduledAtEpochMs >= now
@@ -377,10 +492,12 @@ public final class MainActivity extends Activity {
                 loaded.days.add(new DaySummary(date, doseOutcomes.summarize(date.atStartOfDay(zone).toInstant(),
                         date.plusDays(1).atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(now))));
             }
-            boolean showSetup = !setupComplete && getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID) == null;
             runOnUiThread(() -> {
+                if (authRepository().currentUser() == null) {
+                    redirectToAuth(null);
+                    return;
+                }
                 snapshot = loaded;
-                if (showSetup) screen = "onboarding";
                 if (!isFinishing()) {
                     render();
                     if (allowAutomaticCloudSync) syncCloudIfLinked();
@@ -434,7 +551,7 @@ public final class MainActivity extends Activity {
 
     private void showOnboarding() {
         LinearLayout page = beginScreen("WELCOME TO MEDORA", "Your medicines, at your pace", "Keep a clear record of the schedule you enter and the dose outcomes you report.");
-        infoCard(page, "Your information stays here", "MEDORA works on this device without an account. Dose records show what you reported; they do not verify that a dose was taken.");
+        infoCard(page, "Your information stays private", "Your dose records stay private to your MEDORA account. Dose records show what you reported; they do not verify that a dose was taken.");
         sectionHeading(page, "Choose a readable text size", null);
         actionButton(page, (textScale < 1.15f ? "✓  " : "") + "Standard text", textScale < 1.15f,
                 () -> setTextScale(1.0f));
@@ -473,14 +590,29 @@ public final class MainActivity extends Activity {
         LinearLayout page = beginScreen("YOUR CARE, IN RHYTHM", null, null);
         LocalDate today = LocalDate.now();
         boolean largeText = getResources().getConfiguration().fontScale * textScale >= 1.4f;
-        String greeting = java.time.LocalTime.now().getHour() < 12 ? "Good morning" : java.time.LocalTime.now().getHour() < 18 ? "Good afternoon" : "Good evening";
+        FirebaseUser currentUser = authRepository().currentUser();
+        String greetingBase = java.time.LocalTime.now().getHour() < 12 ? "Good morning" : java.time.LocalTime.now().getHour() < 18 ? "Good afternoon" : "Good evening";
+        String displayName = currentUser == null || currentUser.getDisplayName() == null ? "" : currentUser.getDisplayName().trim();
+        String greeting = displayName.isEmpty() ? greetingBase : greetingBase + ", " + displayName;
         add(page, text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())).toUpperCase(Locale.getDefault()), 12, TEAL, true), 0, dp(largeText ? 2 : 7));
         add(page, text(greeting, 28, DEEP, true), 0, dp(largeText ? 0 : 3));
         if (!largeText) add(page, text("A little consistency goes a long way.", 16, MUTED, false), 0, dp(16));
+        if (accountNotice != null && !accountNotice.trim().isEmpty()) {
+            LinearLayout noticeCard = whiteCard(page);
+            add(noticeCard, text("Account update", 17, DEEP, true), 0, dp(6));
+            add(noticeCard, text(accountNotice, 14, INK, false), 0, dp(10));
+            actionButton(noticeCard, "Open Firebase account", false, () -> { screen = "account"; render(); });
+            actionButton(noticeCard, "Dismiss", false, () -> { accountNotice = null; render(); });
+        }
         DoseOccurrenceEntity nextDose = nextDoseForHome();
+        scheduleNextDueRefresh(nextDose);
+        boolean nextDueNow = nextDose != null
+                && "UNCONFIRMED".equals(nextDose.status)
+                && nextDose.scheduledAtEpochMs <= System.currentTimeMillis();
         String nextDate = nextDose == null ? null : LocalDate.ofEpochDay(nextDose.scheduledLocalDateEpochDay)
                 .format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault()));
-        sectionHeading(page, nextDose == null ? "TODAY'S PLAN" : "NEXT SCHEDULED DOSE", nextDate);
+        sectionHeading(page, nextDose == null ? "TODAY'S PLAN"
+                : (nextDueNow ? "DUE NOW · NEXT SCHEDULED DOSE" : "NEXT SCHEDULED DOSE"), nextDate);
         if (nextDose != null) {
             doseCard(page, nextDose, true);
         } else if (snapshot.todayOccurrences.isEmpty()) {
@@ -514,11 +646,27 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void scheduleNextDueRefresh(@Nullable DoseOccurrenceEntity nextDose) {
+        dueRefreshHandler.removeCallbacksAndMessages(null);
+        if (nextDose == null || !"UNCONFIRMED".equals(nextDose.status)) return;
+        long now = System.currentTimeMillis();
+        long delayMs = nextDose.scheduledAtEpochMs - now;
+        if (delayMs > 0L && delayMs <= 24L * 60L * 60L * 1000L) {
+            dueRefreshHandler.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed() && "home".equals(screen)) render();
+            }, delayMs + 250L);
+        }
+    }
+
     private DoseOccurrenceEntity nextDoseForHome() {
         long now = System.currentTimeMillis();
+        DoseOccurrenceEntity latestDueToday = null;
         for (DoseOccurrenceEntity occurrence : snapshot.todayOccurrences) {
-            if ("UNCONFIRMED".equals(occurrence.status) && occurrence.scheduledAtEpochMs <= now) return occurrence;
+            if ("UNCONFIRMED".equals(occurrence.status) && occurrence.scheduledAtEpochMs <= now) {
+                latestDueToday = occurrence;
+            }
         }
+        if (latestDueToday != null) return latestDueToday;
         for (DoseOccurrenceEntity occurrence : snapshot.todayOccurrences) {
             if ("UNCONFIRMED".equals(occurrence.status)) return occurrence;
         }
@@ -553,8 +701,25 @@ public final class MainActivity extends Activity {
         if (exact && notifications) return;
 
         infoCard(page, "Reminders need attention", ReminderStatusMessage.forPermissions(exact, notifications));
-        if (!notifications) actionButton(page, "Turn on notifications", false, this::openNotificationSettings);
+        if (!notifications) actionButton(page, "Turn on notifications", false, this::promptOrOpenNotifications);
         if (!exact) actionButton(page, "Allow accurate reminder timing", false, this::requestExactAlarmAccess);
+    }
+
+    private void promptOrOpenNotifications() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_POST_NOTIFICATIONS);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("asked_post_notifications", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked_post_notifications", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_POST_NOTIFICATIONS);
+            return;
+        }
+        openNotificationSettings();
     }
 
     private void openNotificationSettings() {
@@ -703,10 +868,10 @@ public final class MainActivity extends Activity {
         }
         LinearLayout actions = horizontal();
         textAction(actions, "View history", () -> { selectedMedicationId = med.medicationId; screen = "history"; render(); });
-        textAction(actions, "View details  ›", () -> { selectedMedicationId = med.medicationId; screen = "details"; render(); });
+        textAction(actions, "View details  ›", () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "medicines"; screen = "details"; render(); });
         textAction(actions, "Edit schedule", () -> openForm(med.medicationId));
         add(card, actions, 0, dp(5));
-        card.setOnClickListener(v -> { selectedMedicationId = med.medicationId; screen = "details"; render(); });
+        card.setOnClickListener(v -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "medicines"; screen = "details"; render(); });
         card.setContentDescription(med.name + ", " + value(med.dosage) + ", " + (med.paused ? "paused" : "active"));
         card.setFocusable(true);
     }
@@ -787,6 +952,7 @@ public final class MainActivity extends Activity {
             if (!med.archived && isLowStock(med)) {
                 actionButton(notice, med.name + " · " + currentStock(med) + " " + stockUnit(med), false, () -> {
                     selectedMedicationId = med.medicationId;
+                    detailsReturnScreen = "home";
                     screen = "details";
                     render();
                 });
@@ -816,11 +982,17 @@ public final class MainActivity extends Activity {
     }
 
     private void showProfile() {
-        LinearLayout page = beginScreen("YOUR ACCOUNT", "Profile", "Your preferences stay on this device.");
+        LinearLayout page = beginScreen("YOUR ACCOUNT", "Profile", "Manage your MEDORA account and on-device preferences.");
         actionButton(page, "Help and support", false, () -> { screen = "help"; render(); });
         FirebaseUser accountUser = authRepository().currentUser();
-        actionButton(page, accountUser == null ? "Sign in or create account" : "Firebase account · " + (accountUser.isEmailVerified() ? "verified" : "verify email"), false,
+        if (accountUser == null) {
+            redirectToAuth(null);
+            return;
+        }
+        actionButton(page, "Firebase account · " + (accountUser.isEmailVerified() ? "verified" : "verify email"), false,
                 () -> { screen = "account"; accountNotice = null; render(); });
+        actionButton(page, "Sign out", false,
+                () -> performSignOut("You have signed out. Sign in again to access your MEDORA routine."));
         sectionHeading(page, "Text size", null);
         actionButton(page, (textScale < 1.15f ? "✓  " : "") + "Standard text", textScale < 1.15f,
                 () -> setTextScale(1.0f));
@@ -867,88 +1039,45 @@ public final class MainActivity extends Activity {
     }
 
     private void showAccount() {
-        LinearLayout page = beginScreen("YOUR ACCOUNT", "Firebase account", "Sign in is optional. Your medicines and dose history continue to work locally.");
+        LinearLayout page = beginScreen("YOUR ACCOUNT", "Firebase account", "Manage email verification and private cloud backup.");
         actionButton(page, "‹  Back to profile", false, () -> { screen = "profile"; render(); });
         FirebaseAuthRepository auth = authRepository();
         if (!auth.isConfigured()) {
             infoCard(page, "Firebase is not connected", "MEDORA could not load Firebase configuration for this Android app. Check that google-services.json matches com.medora.app and is in the app module.");
             return;
         }
-        if (accountNotice != null) infoCard(page, "Account update", accountNotice);
         FirebaseUser user = auth.currentUser();
-        if (user != null) {
-            add(page, text("Signed in as " + value(user.getEmail()), 18, INK, true), 0, dp(8));
-            if (user.isEmailVerified()) {
-                FirestoreSyncRepository sync = firestoreSyncRepository();
-                if (!sync.isConfigured()) {
-                    infoCard(page, "Firestore unavailable", "Firebase Authentication is configured, but Firestore could not initialize. Check google-services.json and Firestore setup for the MEDORA Firebase project.");
-                } else if (sync.linkedUid() == null) {
-                    infoCard(page, "Cloud backup is optional", "Your medicines, schedules and dose reports are still stored locally. You can choose to link this device to this verified account and back them up privately.");
-                    actionButton(page, "Link device and back up data", true, this::confirmFirstCloudLink);
-                } else if (sync.linkedUid().equals(user.getUid())) {
-                    infoCard(page, "Private cloud sync is on", "This device is linked to your verified account. Your local copy remains available. No caregiver can access it through this sync.");
-                    actionButton(page, cloudSyncInProgress ? "Syncing your MEDORA data…" : "Sync now", true,
-                            () -> startCloudSync(user, false));
-                } else {
-                    infoCard(page, "Different account on this device", "To protect privacy, this device’s existing MEDORA data is linked to another account. Sign in to that account to sync it.");
-                }
-            } else {
-                infoCard(page, "Verify your email", "Open the verification link sent to " + value(user.getEmail()) + ". Email verification is required before cloud features can be enabled.");
-                actionButton(page, "Resend verification email", true, () -> auth.resendVerification((ok, message) -> {
-                    runOnUiThread(() -> { accountNotice = message; render(); });
-                }));
-                actionButton(page, "I verified my email · Check status", false, () -> auth.refreshVerification((ok, message) -> {
-                    runOnUiThread(() -> { accountNotice = message; render(); });
-                }));
-            }
-            actionButton(page, "Sign out", false, () -> {
-                auth.signOut();
-                accountNotice = "You are signed out. Local MEDORA data remains available on this device.";
-                render();
-            });
+        if (user == null) {
+            redirectToAuth(null);
             return;
         }
-
-        EditText email = formField(page, "Email address", "name@example.com",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, accountEmail);
-        EditText password = formField(page, "Password", "At least 6 characters",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
-        EditText confirmation = formField(page, "Confirm password for a new account", "Enter the password again",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
-        add(page, text("MEDORA never saves your password. Verify your email before any future cloud sharing.", 15, MUTED, false), 0, dp(8));
-        Button signIn = baseButton("Sign in", true);
-        Button reset = baseButton("Send password reset email", false);
-        Button create = baseButton("Create account", false);
-        add(page, signIn, 0, dp(8));
-        add(page, reset, 0, dp(8));
-        add(page, create, 0, dp(8));
-
-        signIn.setOnClickListener(v -> {
-            String mail = email.getText().toString().trim();
-            String secret = password.getText().toString();
-            accountEmail = mail;
-            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()) { email.setError("Enter a valid email address."); email.requestFocus(); return; }
-            if (secret.isEmpty()) { password.setError("Enter your password."); password.requestFocus(); return; }
-            setAccountBusy(signIn, "Sign in", true);
-            auth.signIn(mail, secret, (ok, message) -> finishAccountRequest(signIn, "Sign in", ok, message));
-        });
-        reset.setOnClickListener(v -> {
-            String mail = email.getText().toString().trim();
-            accountEmail = mail;
-            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()) { email.setError("Enter the email address for your account."); email.requestFocus(); return; }
-            setAccountBusy(reset, "Send password reset email", true);
-            auth.sendPasswordReset(mail, (ok, message) -> finishAccountRequest(reset, "Send password reset email", ok, message));
-        });
-        create.setOnClickListener(v -> {
-            String mail = email.getText().toString().trim();
-            String secret = password.getText().toString();
-            accountEmail = mail;
-            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()) { email.setError("Enter a valid email address."); email.requestFocus(); return; }
-            if (secret.length() < 6) { password.setError("Use at least 6 characters."); password.requestFocus(); return; }
-            if (!secret.equals(confirmation.getText().toString())) { confirmation.setError("The passwords do not match."); confirmation.requestFocus(); return; }
-            setAccountBusy(create, "Create account", true);
-            auth.createAccount(mail, secret, (ok, message) -> finishAccountRequest(create, "Create account", ok, message));
-        });
+        if (accountNotice != null) infoCard(page, "Account update", accountNotice);
+        add(page, text("Signed in as " + value(user.getEmail()), 18, INK, true), 0, dp(8));
+        if (user.isEmailVerified()) {
+            FirestoreSyncRepository sync = firestoreSyncRepository();
+            if (!sync.isConfigured()) {
+                infoCard(page, "Firestore unavailable", "Firebase Authentication is configured, but Firestore could not initialize. Check google-services.json and Firestore setup for the MEDORA Firebase project.");
+            } else if (sync.linkedUid() == null) {
+                infoCard(page, "Cloud backup is optional", "Your medicines, schedules and dose reports are still stored locally. You can choose to link this device to this verified account and back them up privately.");
+                actionButton(page, "Link device and back up data", true, this::confirmFirstCloudLink);
+            } else if (sync.linkedUid().equals(user.getUid())) {
+                infoCard(page, "Private cloud sync is on", "This device is linked to your verified account. Your local copy remains available. No caregiver can access it through this sync.");
+                actionButton(page, cloudSyncInProgress ? "Syncing your MEDORA data…" : "Sync now", true,
+                        () -> startCloudSync(user, false));
+            } else {
+                infoCard(page, "Different account on this device", "To protect privacy, this device’s existing MEDORA data is linked to another account. Sign in to that account to sync it.");
+            }
+        } else {
+            infoCard(page, "Verify your email", "Open the verification link sent to " + value(user.getEmail()) + ". Email verification is required before cloud features can be enabled.");
+            actionButton(page, "Resend verification email", true, () -> auth.resendVerification((ok, message) -> {
+                runOnUiThread(() -> { accountNotice = message; render(); });
+            }));
+            actionButton(page, "I verified my email · Check status", false, () -> auth.refreshVerification((ok, message) -> {
+                runOnUiThread(() -> { accountNotice = message; render(); });
+            }));
+        }
+        actionButton(page, "Sign out", false,
+                () -> performSignOut("You have signed out. Sign in again to access your MEDORA routine."));
     }
 
     private void confirmFirstCloudLink() {
@@ -990,21 +1119,6 @@ public final class MainActivity extends Activity {
                 if (result.state == FirestoreSyncRepository.State.SYNCED) refreshData(false);
                 else if ("account".equals(screen)) render();
             });
-        });
-    }
-
-    private void setAccountBusy(Button button, String idleLabel, boolean busy) {
-        button.setEnabled(!busy);
-        button.setText(busy ? "Please wait…" : idleLabel);
-    }
-
-    private void finishAccountRequest(Button button, String label, boolean success, String message) {
-        runOnUiThread(() -> {
-            setAccountBusy(button, label, false);
-            accountNotice = message;
-            if (success) render();
-            else new AlertDialog.Builder(this).setTitle("Account sign-in")
-                    .setMessage(message).setPositiveButton("OK", null).show();
         });
     }
 
@@ -1093,9 +1207,12 @@ public final class MainActivity extends Activity {
 
     private void showDetails() {
         MedicationEntity med = findMedication(selectedMedicationId);
-        if (med == null) { screen = "medicines"; render(); return; }
+        if (med == null) { screen = detailsReturnScreen; render(); return; }
         LinearLayout page = beginScreen(null, "Medicine Details", null);
-        actionButton(page, "‹  Back to medicines", false, () -> { screen = "medicines"; render(); });
+        String backLabel = "home".equals(detailsReturnScreen) ? "‹  Back to home"
+                : "record".equals(detailsReturnScreen) ? "‹  Back to dose"
+                : "‹  Back to medicines";
+        actionButton(page, backLabel, false, () -> { screen = detailsReturnScreen; render(); });
         LinearLayout overview = whiteCard(page);
         add(overview, text(med.paused ? "PAUSED IN MEDORA" : "ACTIVE MEDICATION", 13, TEAL, true), 0, dp(9));
         add(overview, text(med.name, 24, DEEP, true), 0, dp(8));
@@ -1252,10 +1369,22 @@ public final class MainActivity extends Activity {
             actionButton(page, "Keep not recorded", false, () -> { screen = "home"; render(); });
         } else if (DoseStatus.UNCONFIRMED.name().equals(row.status)) {
             infoCard(page, "Scheduled for later", "You can record what happened after the scheduled time. No outcome has been recorded yet.");
+            actionButton(page, "View medicine details", false, () -> {
+                selectedMedicationId = med.medicationId;
+                detailsReturnScreen = "record";
+                screen = "details";
+                render();
+            });
             actionButton(page, "Back to home", true, () -> { screen = "home"; render(); });
         } else {
             infoCard(page, "Outcome recorded", "This is your report, not verified ingestion. You can change the recorded outcome if you made a mistake.");
             actionButton(page, "Change outcome", false, this::showChangeOutcome);
+            actionButton(page, "View medicine details", false, () -> {
+                selectedMedicationId = med.medicationId;
+                detailsReturnScreen = "record";
+                screen = "details";
+                render();
+            });
             actionButton(page, "Done", true, () -> { screen = "home"; render(); });
         }
         infoCard(page, "Not ready to record?", "Not recorded means no outcome has been entered. It does not mean you did not take the dose. You can return to this dose later.");
@@ -1322,6 +1451,7 @@ public final class MainActivity extends Activity {
         formTimesValue.setOnClickListener(v -> manageTimes());
         formTimesValue.setFocusable(true); formTimesValue.setClickable(true); formTimesValue.setMinimumHeight(dp(48));
         times.addView(formTimesValue, matchWrap());
+        add(times, text("Device time now: " + LocalTime.now().format(TIME), 13, MUTED, false), 0, dp(6));
         actionButton(times, "+ Add a scheduled time", false, this::chooseTime);
         formStartValue = dateRow(page, "Start date · Required", formStart, false);
         formEndValue = dateRow(page, "End date · Optional", formEnd, true);
@@ -1373,7 +1503,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseTime() {
-        LocalTime initial = formTimes.isEmpty() ? LocalTime.of(8, 0) : formTimes.get(formTimes.size() - 1);
+        LocalTime initial = formTimes.isEmpty() ? LocalTime.now().plusMinutes(1) : formTimes.get(formTimes.size() - 1);
         new TimePickerDialog(this, (picker, hour, minute) -> {
             LocalTime time = LocalTime.of(hour, minute);
             if (!formTimes.contains(time)) formTimes.add(time);
@@ -1503,7 +1633,13 @@ public final class MainActivity extends Activity {
         LocalDate start = formStart, end = formEnd;
         io.execute(() -> {
             MedicationEntity old = dao.medication(id);
-            boolean requestReminderPermission = reminders && (old == null || !old.remindersEnabled);
+            boolean needsNotificationPermission = Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+            AlarmManager alarmMgr = (AlarmManager) getSystemService(ALARM_SERVICE);
+            boolean needsExactAlarmPermission = Build.VERSION.SDK_INT >= 31
+                    && alarmMgr != null && !alarmMgr.canScheduleExactAlarms();
+            boolean requestReminderPermission = reminders
+                    && (old == null || !old.remindersEnabled || needsNotificationPermission || needsExactAlarmPermission);
             String normalizedUnit = stockValue == null ? null : unit;
             boolean stockBasisChanged = old == null || !java.util.Objects.equals(old.stockCount, stockValue)
                     || !java.util.Objects.equals(old.stockUnitsPerDose, unitsValue)
@@ -1518,16 +1654,29 @@ public final class MainActivity extends Activity {
                     old == null ? null : old.refillReminderAtEpochMs,
                     old == null ? now : old.createdAtEpochMs, now);
             LocalDate today = LocalDate.now();
-            LocalDate replacementStart = old == null ? start : (start.isAfter(today) ? start : today.plusDays(1));
+            LocalTime nowTime = LocalTime.now();
+            if (old != null) {
+                for (DoseOccurrenceEntity existingOcc : dao.occurrencesForMedication(id)) {
+                    if ("UNCONFIRMED".equals(existingOcc.status) && existingOcc.scheduledAtEpochMs >= now) {
+                        ReminderScheduler.cancel(getApplicationContext(), existingOcc.occurrenceId);
+                    }
+                }
+            }
             List<MedicationScheduleEntity> replacements = new ArrayList<>();
             for (LocalTime time : times) {
+                LocalDate scheduleStart;
+                if (old == null || start.isAfter(today)) {
+                    scheduleStart = start;
+                } else {
+                    scheduleStart = time.isAfter(nowTime) ? today : today.plusDays(1);
+                }
                 String scheduleId = UUID.randomUUID().toString();
                 replacements.add(new MedicationScheduleEntity(scheduleId, id, time.toString(), true,
-                        replacementStart.toEpochDay(), end == null ? null : end.toEpochDay()));
+                        scheduleStart.toEpochDay(), end == null ? null : end.toEpochDay()));
             }
             dao.saveMedicationAndSchedules(med, replacements, old == null, today.toEpochDay(), now);
             runOnUiThread(() -> {
-                clearForm(); selectedMedicationId = id; screen = "details";
+                clearForm(); selectedMedicationId = id; detailsReturnScreen = "medicines"; screen = "details";
                 refreshData();
                 if (requestReminderPermission) requestReminderAccess();
             });
@@ -1700,11 +1849,27 @@ public final class MainActivity extends Activity {
         medRow.addView(rx);
         LinearLayout description = vertical(); description.addView(text(med.name, 17, INK, true)); description.addView(text(value(med.dosage) + " · " + value(med.dosageForm), 14, MUTED, false));
         LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(0, -2, 1); descParams.leftMargin = dp(9); medRow.addView(description, descParams);
+        medRow.setFocusable(true);
+        medRow.setClickable(true);
+        medRow.setContentDescription("View medicine details for " + med.name);
+        medRow.setOnClickListener(v -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "home"; screen = "details"; render(); });
         add(card, medRow, 0, dp(9));
         if (actions && row.status.equals("UNCONFIRMED")) {
             boolean due = row.scheduledAtEpochMs <= System.currentTimeMillis();
+            if (due) {
+                String formWord = med.dosageForm == null || med.dosageForm.trim().isEmpty()
+                        ? "medicine"
+                        : med.dosageForm.trim().toLowerCase(Locale.getDefault());
+                LinearLayout dueBanner = vertical();
+                dueBanner.setPadding(dp(12), dp(10), dp(12), dp(10));
+                dueBanner.setBackground(round(0xfffbf1dc, 12));
+                add(dueBanner, text("DUE NOW · Use this " + formWord + " now", 15, DEEP, true), 0, dp(2));
+                add(dueBanner, text(med.name + " (" + value(med.dosage) + ") has reached its scheduled time.", 13, INK, false), 0, 0);
+                add(card, dueBanner, 0, dp(10));
+            }
             actionButton(card, due ? "Record outcome" : "View dose details", true, () -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
             if (due && med.remindersEnabled) actionButton(card, "Remind me in 10 minutes", false, () -> snooze(row));
+            actionButton(card, "View medicine details", false, () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "home"; screen = "details"; render(); });
         } else card.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
     }
 
@@ -1866,13 +2031,23 @@ public final class MainActivity extends Activity {
     }
     private String joinTimes(List<MedicationScheduleEntity> rows) { List<String> values = new ArrayList<>(); for (MedicationScheduleEntity row : rows) { try { values.add(LocalTime.parse(row.localTime).format(TIME)); } catch (RuntimeException ignored) { } } return String.join(", ", values); }
     private MedicationEntity findMedication(String id) { if (id == null) return null; for (MedicationEntity m : snapshot.medications) if (m.medicationId.equals(id)) return m; return null; }
-    private DoseOccurrenceEntity findOccurrence(String id) { if (id == null) return null; for (DoseOccurrenceEntity d : snapshot.todayOccurrences) if (d.occurrenceId.equals(id)) return d; for (List<DoseOccurrenceEntity> list : snapshot.history.values()) for (DoseOccurrenceEntity d : list) if (d.occurrenceId.equals(id)) return d; return null; }
+    private DoseOccurrenceEntity findOccurrence(String id) {
+        if (id == null) return null;
+        if (snapshot.nextScheduledOccurrence != null && snapshot.nextScheduledOccurrence.occurrenceId.equals(id)) {
+            return snapshot.nextScheduledOccurrence;
+        }
+        for (DoseOccurrenceEntity d : snapshot.todayOccurrences) if (d.occurrenceId.equals(id)) return d;
+        for (DoseOccurrenceEntity d : snapshot.upcomingOccurrences) if (d.occurrenceId.equals(id)) return d;
+        for (List<DoseOccurrenceEntity> list : snapshot.history.values()) for (DoseOccurrenceEntity d : list) if (d.occurrenceId.equals(id)) return d;
+        return null;
+    }
 
     private static final class LocalDateTimeParts { final LocalDate date; final LocalTime time; LocalDateTimeParts(LocalDate d, LocalTime t) { date=d; time=t; } }
     private static final class DaySummary { final LocalDate day; final AdherenceSummary summary; DaySummary(LocalDate d, AdherenceSummary s) { day=d; summary=s; } }
     private static final class Snapshot {
         List<MedicationEntity> medications = new ArrayList<>();
         List<DoseOccurrenceEntity> todayOccurrences = new ArrayList<>();
+        List<DoseOccurrenceEntity> upcomingOccurrences = new ArrayList<>();
         DoseOccurrenceEntity nextScheduledOccurrence;
         List<DaySummary> days = new ArrayList<>();
         Map<String,List<MedicationScheduleEntity>> schedules = new HashMap<>();

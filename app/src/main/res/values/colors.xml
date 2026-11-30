@@ -12,4 +12,12 @@
     <color name="medora_white">#FFFFFF</color>
     <color name="medora_line">#E5E9E3</color>
     <color name="medora_lilac">#EEE9F6</color>
+    <color name="medora_deep_teal_dark">#0B2826</color>
+    <color name="medora_teal_mid">#1C4F48</color>
+    <color name="medora_info_bg">#EFF6F0</color>
+    <color name="medora_error_bg">#FBEFEE</color>
+    <color name="medora_error_border">#E8C4C0</color>
+    <color name="medora_segmented_track">#EAF1EC</color>
+    <color name="medora_halo_soft">#26DCECE3</color>
+    <color name="medora_badge_tint">#1F4C46</color>
 </resources>

@@ -13,6 +13,19 @@ public final class RefillReminderScheduler {
         AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (manager == null || atEpochMs <= System.currentTimeMillis()) return;
         PendingIntent pending = pendingIntent(context, medicationId, PendingIntent.FLAG_UPDATE_CURRENT);
+        boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms();
+        if (canExact) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
+                } else {
+                    manager.setExact(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
+                }
+                return;
+            } catch (SecurityException ignored) {
+                // Fall back below if exact alarm permission is unavailable.
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
         else manager.set(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
     }

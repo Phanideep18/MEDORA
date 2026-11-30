@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 
+import com.medora.app.MainActivity;
 import com.medora.app.data.room.DoseOccurrenceEntity;
 import com.medora.app.data.room.MedicationEntity;
 
@@ -21,9 +22,24 @@ public final class ReminderScheduler {
         AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (manager == null) return;
         PendingIntent pending = pendingIntent(context, dose.occurrenceId, PendingIntent.FLAG_UPDATE_CURRENT);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager.canScheduleExactAlarms()) {
-            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending);
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+
+        boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms();
+        if (canExact) {
+            // setAlarmClock fires at the exact millisecond without Doze throttling or batching delay.
+            Intent showIntent = new Intent(context, MainActivity.class)
+                    .putExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID, dose.occurrenceId)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int showFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent showPending = PendingIntent.getActivity(
+                    context, dose.occurrenceId.hashCode() ^ 0x414C4D, showIntent, showFlags);
+            try {
+                manager.setAlarmClock(new AlarmManager.AlarmClockInfo(fireAt, showPending), pending);
+                return;
+            } catch (SecurityException ignored) {
+                // Fall back below if exact alarm permission was revoked mid-flight.
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending);
         } else {
             manager.setExact(AlarmManager.RTC_WAKEUP, fireAt, pending);
