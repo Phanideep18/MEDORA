@@ -15,7 +15,10 @@ import com.medora.app.domain.ReminderStatusMessage;
 import com.medora.app.domain.SummaryComparison;
 import com.medora.app.domain.StockEstimateCalculator;
 import com.medora.app.domain.NonNegativeQuantityParser;
+import com.medora.app.domain.RefillPrediction;
+import com.medora.app.domain.RefillPredictionCalculator;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -44,7 +47,8 @@ public final class CoreTestSuite {
         run("stock quantities reject negative, malformed, and overflow input", CoreTestSuite::quantityParsing);
         run("auth input validator validates sign-in, registration, and reset inputs", CoreTestSuite::authValidation);
         run("auth launch router blocks unauthenticated dashboard entry", CoreTestSuite::authRouting);
-        System.out.println("Core tests passed: " + passed + "/17");
+        run("refill prediction calculates run-out, lead-time, end-date coverage, and edge cases", CoreTestSuite::refillPredictions);
+        System.out.println("Core tests passed: " + passed + "/18");
     }
 
     private static void run(String name, Runnable test) {
@@ -237,5 +241,67 @@ public final class CoreTestSuite {
         eq(AuthLaunchRouter.Destination.AUTH, AuthLaunchRouter.routeFromDashboardEntry(false, true));
         eq(AuthLaunchRouter.Destination.LOADING, AuthLaunchRouter.routeFromDashboardEntry(true, false));
         eq(AuthLaunchRouter.Destination.DASHBOARD, AuthLaunchRouter.routeFromDashboardEntry(true, true));
+    }
+
+    private static void refillPredictions() {
+        LocalDate today = LocalDate.of(2026, 12, 1);
+        // 30 tablets, 1 dose/day * 2 units = 2/day -> 15 days -> run-out Dec 16, suggested Dec 11 (lead 5)
+        RefillPrediction standard = RefillPredictionCalculator.predict(
+                30, 2, 1, false, today, null, 6, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.SUFFICIENT, standard.getLevel());
+        eq(15, standard.getEstimatedDaysRemaining());
+        eq(2, standard.getScheduledDailyUnits());
+        eq(LocalDate.of(2026, 12, 16), standard.getPredictedRunOutDate());
+        eq(LocalDate.of(2026, 12, 11), standard.getSuggestedRefillDate());
+
+        // Twice daily (2 * 1 = 2/day), 10 units -> 5 days -> LOW because leadDays = 5
+        RefillPrediction lowByLead = RefillPredictionCalculator.predict(
+                10, 1, 2, false, today, null, null, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.LOW, lowByLead.getLevel());
+        eq(5, lowByLead.getEstimatedDaysRemaining());
+        eq(today, lowByLead.getSuggestedRefillDate());
+
+        // Critical <= 2 days
+        RefillPrediction critical = RefillPredictionCalculator.predict(
+                4, 1, 2, false, today, null, 10, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.CRITICAL, critical.getLevel());
+        eq(2, critical.getEstimatedDaysRemaining());
+
+        // Depleted <= 0
+        RefillPrediction depleted = RefillPredictionCalculator.predict(
+                -2, 1, 1, false, today, null, 5, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.DEPLETED, depleted.getLevel());
+        eq(0, depleted.getEstimatedDaysRemaining());
+        eq(today, depleted.getPredictedRunOutDate());
+
+        // Covered through course end date (supply lasts 15 days, course ends in 7 days)
+        RefillPrediction covered = RefillPredictionCalculator.predict(
+                30, 2, 1, false, today, today.plusDays(7), 5, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.COVERED_THROUGH_END_DATE, covered.getLevel());
+        check(covered.isCoveredThroughEndDate(), "supply outlasts course end date");
+        eq(null, covered.getSuggestedRefillDate());
+
+        // Paused medication suppresses countdown
+        RefillPrediction paused = RefillPredictionCalculator.predict(
+                10, 1, 2, true, today, null, 12, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.LOW, paused.getLevel());
+        eq(null, paused.getEstimatedDaysRemaining());
+        eq(0, paused.getScheduledDailyUnits());
+
+        // Missing units per dose -> NO_ESTIMATE
+        RefillPrediction noEstimate = RefillPredictionCalculator.predict(
+                20, null, 1, false, today, null, 5, 5, NOW, List.of());
+        eq(RefillPrediction.StockLevel.NO_ESTIMATE, noEstimate.getLevel());
+
+        // Observed pace when >= 7 recorded outcomes in last 14 days
+        List<DoseOccurrence> recent = new ArrayList<>();
+        for (int i = 1; i <= 10; i++) {
+            recent.add(dose(i, 16 + i, i <= 7 ? DoseStatus.TAKEN : DoseStatus.MARKED_NOT_TAKEN, 16 + i));
+        }
+        RefillPrediction withPace = RefillPredictionCalculator.predict(
+                20, 2, 1, false, today, null, 4, 5, NOW, recent);
+        check(withPace.getObservedDailyUnits() != null && Math.abs(withPace.getObservedDailyUnits() - 1.4) < 0.01,
+                "observed daily units should reflect 70% taking rate * 2 units");
+        eq(14, withPace.getObservedDaysRemaining());
     }
 }

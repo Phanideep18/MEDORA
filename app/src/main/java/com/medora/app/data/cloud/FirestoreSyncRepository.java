@@ -166,6 +166,8 @@ public final class FirestoreSyncRepository {
                     intValue(doc, "lowStockThreshold"), intValue(doc, "stockUnitsPerDose"),
                     longValue(doc, "stockBaselineAtEpochMs"), string(doc, "stockUnitLabel"),
                     longValue(doc, "endDateEpochDay"), null, longValue(doc, "refillReminderAtEpochMs"),
+                    intValue(doc, "refillLeadDays"), intValue(doc, "lastRefillQuantity"),
+                    longValue(doc, "lastRefilledAtEpochMs"),
                     number(doc, "createdAtEpochMs", 0), number(doc, "updatedAtEpochMs", 0)));
         }
         return result;
@@ -275,7 +277,9 @@ public final class FirestoreSyncRepository {
         map.put("remindersEnabled", row.remindersEnabled); map.put("stockCount", row.stockCount);
         map.put("lowStockThreshold", row.lowStockThreshold); map.put("stockUnitsPerDose", row.stockUnitsPerDose);
         map.put("stockBaselineAtEpochMs", row.stockBaselineAtEpochMs); map.put("stockUnitLabel", row.stockUnitLabel);
-        map.put("refillReminderAtEpochMs", row.refillReminderAtEpochMs); map.put("endDateEpochDay", row.endDateEpochDay);
+        map.put("refillReminderAtEpochMs", row.refillReminderAtEpochMs); map.put("refillLeadDays", row.refillLeadDays);
+        map.put("lastRefillQuantity", row.lastRefillQuantity); map.put("lastRefilledAtEpochMs", row.lastRefilledAtEpochMs);
+        map.put("endDateEpochDay", row.endDateEpochDay);
         map.put("createdAtEpochMs", row.createdAtEpochMs); map.put("updatedAtEpochMs", row.updatedAtEpochMs);
         return map;
     }

@@ -52,15 +52,21 @@ import com.medora.app.data.room.MedoraDatabase;
 import com.medora.app.data.room.MedoraDatabaseProvider;
 import com.medora.app.data.room.RoomDoseOutcomeRepository;
 import com.medora.app.data.room.RoomScheduleRepository;
+import com.medora.app.data.room.RoomStockRepository;
+import com.medora.app.data.room.StockEventEntity;
 import com.medora.app.domain.AdherenceSummary;
 import com.medora.app.domain.DoseStatus;
 import com.medora.app.domain.NonNegativeQuantityParser;
+import com.medora.app.domain.RefillPrediction;
+import com.medora.app.domain.RefillPredictionCalculator;
 import com.medora.app.domain.ReminderStatusMessage;
 import com.medora.app.domain.DoseOccurrence;
-import com.medora.app.domain.StockEstimateCalculator;
 import com.medora.app.domain.SummaryComparison;
+import com.medora.app.reminder.RefillReminderReceiver;
+import com.medora.app.reminder.RefillReminderScheduler;
 import com.medora.app.reminder.ReminderReceiver;
 import com.medora.app.reminder.ReminderScheduler;
+import com.medora.app.reminder.StockAlertEvaluator;
 import com.medora.app.ui.MedoraLoadingActivity;
 import com.medora.app.ui.MedoraThemeTokens;
 
@@ -101,6 +107,7 @@ public final class MainActivity extends Activity {
     private String screen = "home";
     private String formReturnScreen = "medicines";
     private String detailsReturnScreen = "medicines";
+    private String stockReturnScreen = "profile";
     private String medicineFilter = "all";
     private String selectedMedicationId;
     private String selectedOccurrenceId;
@@ -135,6 +142,7 @@ public final class MainActivity extends Activity {
         }
     };
     private String formDosageForm = "Tablet";
+    private int formRefillLeadDays = RefillPredictionCalculator.DEFAULT_REFILL_LEAD_DAYS;
     private EditText nameInput, dosageInput, stockInput, thresholdInput, stockUnitsInput, stockUnitInput;
     private TextView formTimesValue, formStartValue, formEndValue;
     private Switch remindersSwitch;
@@ -219,6 +227,12 @@ public final class MainActivity extends Activity {
         if (launchedForOccurrence != null) {
             selectedOccurrenceId = launchedForOccurrence;
             screen = "record";
+        }
+        String launchedForRefillMed = intent.getStringExtra(RefillReminderReceiver.EXTRA_MEDICATION_ID);
+        if (launchedForRefillMed != null) {
+            selectedMedicationId = launchedForRefillMed;
+            detailsReturnScreen = "home";
+            screen = "details";
         }
         String incomingNotice = intent.getStringExtra(AuthActivity.EXTRA_ACCOUNT_NOTICE);
         if (incomingNotice != null && !incomingNotice.trim().isEmpty()) {
@@ -310,9 +324,11 @@ public final class MainActivity extends Activity {
                 selectedOccurrenceId = null;
                 break;
             case "archived":
-            case "stock":
             case "caregiver-preview":
                 screen = "profile";
+                break;
+            case "stock":
+                screen = stockReturnScreen;
                 break;
             case "help":
             case "account":
@@ -441,6 +457,7 @@ public final class MainActivity extends Activity {
             }
             Snapshot loaded = new Snapshot();
             loaded.medications = dao.allMedications();
+            RoomStockRepository stockRepository = new RoomStockRepository(dao);
             for (MedicationEntity med : loaded.medications) {
                 List<MedicationScheduleEntity> schedules = dao.activeSchedules(med.medicationId);
                 loaded.schedules.put(med.medicationId, schedules);
@@ -451,19 +468,10 @@ public final class MainActivity extends Activity {
                     if (occurrence.scheduledAtEpochMs <= now) history.add(occurrence);
                 }
                 loaded.history.put(med.medicationId, history);
-                if (med.stockCount != null && med.stockUnitsPerDose != null && med.stockUnitsPerDose > 0
-                        && med.stockBaselineAtEpochMs != null) {
-                    List<DoseOccurrence> stockRecords = new ArrayList<>();
-                    for (DoseOccurrenceEntity dose : dao.stockTakenOccurrences(med.medicationId, med.stockBaselineAtEpochMs, now)) {
-                        stockRecords.add(new DoseOccurrence(dose.occurrenceId, dose.medicationId,
-                                Instant.ofEpochMilli(dose.scheduledAtEpochMs),
-                                Instant.ofEpochMilli(dose.recordedAtEpochMs == null ? dose.scheduledAtEpochMs : dose.recordedAtEpochMs),
-                                DoseStatus.TAKEN));
-                    }
-                    OptionalInt remaining = StockEstimateCalculator.estimateRemaining(med.stockCount,
-                            med.stockUnitsPerDose, Instant.ofEpochMilli(med.stockBaselineAtEpochMs),
-                            Instant.ofEpochMilli(now), stockRecords);
-                    if (remaining.isPresent()) loaded.stockRemaining.put(med.medicationId, remaining.getAsInt());
+                RoomStockRepository.StockSummary stockSummary = stockRepository.computeForMedication(med, schedules, now, zone);
+                loaded.stockSummaries.put(med.medicationId, stockSummary);
+                if (stockSummary.estimatedFromDoses && stockSummary.currentRemaining != null) {
+                    loaded.stockRemaining.put(med.medicationId, stockSummary.currentRemaining);
                 }
             }
             long dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli();
@@ -926,7 +934,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout secondaryRow = horizontal();
         Button stockBtn = baseButton("Review stock", false);
-        stockBtn.setOnClickListener(v -> { screen = "stock"; render(); });
+        stockBtn.setOnClickListener(v -> { stockReturnScreen = "medicines"; screen = "stock"; render(); });
         Button archiveBtn = baseButton("Archived", false);
         archiveBtn.setOnClickListener(v -> { screen = "archived"; render(); });
         secondaryRow.addView(stockBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -952,30 +960,66 @@ public final class MainActivity extends Activity {
     }
 
     private void showStockReview() {
-        LinearLayout page = beginScreen("YOUR ROUTINE", "Stock review", "Optional estimates use only the units you enter and doses you report as Taken.");
-        actionButton(page, "‹  Back to profile", false, () -> { screen = "profile"; render(); });
-        boolean any = false;
+        LinearLayout page = beginScreen("YOUR ROUTINE", "Stock & refill review", "Estimates use only the counts you enter and doses you report as Taken.");
+        String backLabel = "medicines".equals(stockReturnScreen) ? "‹  Back to medicines" : "‹  Back to profile";
+        actionButton(page, backLabel, false, () -> { screen = stockReturnScreen; render(); });
+
+        List<MedicationEntity> activeMeds = new ArrayList<>();
+        int attentionCount = 0;
         for (MedicationEntity med : snapshot.medications) {
             if (med.archived) continue;
-            any = true;
+            activeMeds.add(med);
+            if (isLowStock(med)) attentionCount++;
+        }
+        activeMeds.sort((a, b) -> Integer.compare(stockUrgencyRank(a), stockUrgencyRank(b)));
+
+        if (!activeMeds.isEmpty()) {
+            infoCard(page,
+                    attentionCount == 0 ? "All tracked supplies look steady"
+                            : attentionCount + (attentionCount == 1 ? " medicine needs stock attention" : " medicines need stock attention"),
+                    attentionCount == 0
+                            ? "Medications with running-low or depleted estimates appear at the top."
+                            : "Medications running low or out of stock are listed first so you can log a refill or check your supply.");
+        }
+
+        for (MedicationEntity med : activeMeds) {
             LinearLayout card = whiteCard(page);
-            add(card, text(med.name, 19, ui.deepForest, true), 0, dp(7));
+            RoomStockRepository.StockSummary summary = stockSummary(med);
+            RefillPrediction prediction = summary == null ? null : summary.prediction;
+
+            LinearLayout header = horizontal();
+            header.addView(text(med.name, 19, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+            if (prediction != null && summary.currentRemaining != null) {
+                statusPill(header, stockLevelLabel(prediction.getLevel()),
+                        stockLevelBg(prediction.getLevel()), stockLevelFg(prediction.getLevel()));
+            }
+            add(card, header, 0, dp(8));
+
             Integer remaining = currentStock(med);
             if (remaining == null) {
-                add(card, text("No stock estimate entered", 15, ui.textSecondary, false), 0, dp(7));
+                add(card, text("No stock estimate entered", 15, ui.textSecondary, false), 0, dp(8));
             } else {
-                add(card, text(snapshot.stockRemaining.containsKey(med.medicationId)
-                                ? "Estimated remainder: " + remaining + " " + stockUnit(med)
-                                : "Your entered stock count: " + remaining + " " + stockUnit(med),
-                        16, isLowStock(med) ? ui.error : ui.textPrimary, isLowStock(med)), 0, dp(7));
-                if (snapshot.stockRemaining.containsKey(med.medicationId) && remaining < 0)
-                    add(card, text("Reported Taken doses exceed the entered starting count. Check the amount you have on hand.", 14, ui.error, true), 0, dp(5));
-                if (med.lowStockThreshold != null) add(card, text("Low-stock notice level: " + med.lowStockThreshold + " " + stockUnit(med), 14, ui.textSecondary, false), 0, dp(5));
-                if (isLowStock(med)) add(card, text("At or below your notice level", 14, ui.error, true), 0, dp(5));
+                stockProgressBar(card, med, summary);
+                add(card, text(stockPrimaryLine(med, summary), 16,
+                        isLowStock(med) ? ui.error : ui.textPrimary, isLowStock(med)), 0, dp(4));
+                String predictionLine = stockPredictionLine(med, prediction);
+                if (predictionLine != null) {
+                    add(card, text(predictionLine, 14, ui.textSecondary, false), 0, dp(4));
+                }
+                if (snapshot.stockRemaining.containsKey(med.medicationId) && remaining < 0) {
+                    add(card, text("Reported Taken doses exceed the entered starting count. Check what you have on hand.", 14, ui.error, true), 0, dp(4));
+                }
+                if (med.lowStockThreshold != null) {
+                    add(card, text("Low-stock notice level: " + med.lowStockThreshold + " " + stockUnit(med), 13, ui.textMuted, false), 0, dp(6));
+                }
             }
-            actionButton(card, "Update stock estimate", false, () -> promptStockUpdate(med));
+
+            if (remaining != null) {
+                actionButton(card, "Add refill", true, () -> promptAddRefill(med));
+            }
+            actionButton(card, remaining == null ? "Add stock count" : "Update count", remaining == null, () -> promptStockUpdate(med));
         }
-        if (!any) infoCard(page, "No medicines yet", "Add a medicine before recording a stock estimate.");
+        if (activeMeds.isEmpty()) infoCard(page, "No medicines yet", "Add a medicine before recording a stock estimate.");
         infoCard(page, "About stock estimates", "When units per scheduled dose are entered, MEDORA subtracts only doses you reported as Taken since you last checked stock. Not recorded and Did not take never reduce the estimate. This is not a verified count; check your supply directly. MEDORA does not place orders or advise when to change treatment.");
     }
 
@@ -987,7 +1031,7 @@ public final class MainActivity extends Activity {
                 currentStock(medication) == null ? "" : String.valueOf(Math.max(0, currentStock(medication))));
         quantity.setContentDescription("Units currently on hand, " + stockUnit(medication));
         content.addView(quantity, matchWrap());
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Update stock estimate")
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Update stock count")
                 .setView(content).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String raw = quantity.getText().toString().trim();
@@ -996,14 +1040,110 @@ public final class MainActivity extends Activity {
                 quantity.setError("Enter a whole number, including 0 if none remain");
                 return;
             }
-            medication.stockCount = parsed;
-            long now = System.currentTimeMillis();
-            medication.stockBaselineAtEpochMs = now;
-            medication.updatedAtEpochMs = now;
             dialog.dismiss();
             io.execute(() -> {
-                dao.updateMedication(medication);
+                new RoomStockRepository(dao).updateManualCount(
+                        medication.medicationId, parsed, "Updated count on hand",
+                        System.currentTimeMillis(), ZoneId.systemDefault());
                 runOnUiThread(() -> refreshData());
+            });
+        }));
+        dialog.show();
+    }
+
+    private void promptAddRefill(MedicationEntity medication) {
+        RoomStockRepository.StockSummary summary = stockSummary(medication);
+        int current = summary != null && summary.currentRemaining != null ? Math.max(0, summary.currentRemaining) : 0;
+        String unit = stockUnit(medication);
+        int dailyUnits = summary == null ? 0 : summary.prediction.getScheduledDailyUnits();
+        int quickSuggestion = medication.lastRefillQuantity != null && medication.lastRefillQuantity > 0
+                ? medication.lastRefillQuantity
+                : (dailyUnits > 0 ? dailyUnits * 30 : 30);
+
+        LinearLayout content = vertical();
+        content.setPadding(dp(18), dp(8), dp(18), 0);
+        add(content, text("Current estimate: " + current + " " + unit, 14, ui.textSecondary, false), 0, dp(8));
+        add(content, text("Quantity added · " + unit, 15, ui.textPrimary, true), 0, dp(6));
+
+        EditText quantity = field("For example, " + quickSuggestion, InputType.TYPE_CLASS_NUMBER,
+                medication.lastRefillQuantity != null && medication.lastRefillQuantity > 0
+                        ? String.valueOf(medication.lastRefillQuantity) : "");
+        quantity.setContentDescription("Refill quantity added in " + unit);
+        content.addView(quantity, matchWrap());
+
+        LinearLayout quickRow = horizontal();
+        List<Integer> presets = new ArrayList<>();
+        if (medication.lastRefillQuantity != null && medication.lastRefillQuantity > 0) presets.add(medication.lastRefillQuantity);
+        if (dailyUnits > 0 && !presets.contains(dailyUnits * 14)) presets.add(dailyUnits * 14);
+        if (dailyUnits > 0 && !presets.contains(dailyUnits * 30)) presets.add(dailyUnits * 30);
+        if (presets.isEmpty()) { presets.add(15); presets.add(30); }
+        for (int i = 0; i < Math.min(3, presets.size()); i++) {
+            int preset = presets.get(i);
+            TextView chip = text("+" + preset, 13, ui.deepForest, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(12), dp(8), dp(12), dp(8));
+            chip.setMinHeight(dp(44));
+            chip.setBackground(round(ui.softSage, 14));
+            chip.setFocusable(true);
+            chip.setClickable(true);
+            chip.setContentDescription("Add " + preset + " " + unit);
+            chip.setOnClickListener(v -> {
+                quantity.setText(String.valueOf(preset));
+                quantity.setSelection(quantity.getText().length());
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i > 0) lp.leftMargin = dp(6);
+            quickRow.addView(chip, lp);
+        }
+        add(content, quickRow, 0, dp(10));
+
+        Switch autoRemind = new Switch(this);
+        autoRemind.setText("Schedule 9:00 AM refill reminder for next cycle");
+        autoRemind.setTextSize(14 * textScale);
+        autoRemind.setMinHeight(dp(48));
+        autoRemind.setChecked(dailyUnits > 0 && medication.endDateEpochDay == null);
+        if (dailyUnits > 0 && medication.endDateEpochDay == null) {
+            content.addView(autoRemind, matchWrap());
+        }
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Add refill · " + medication.name)
+                .setView(content).setNegativeButton("Cancel", null).setPositiveButton("Save refill", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String raw = quantity.getText().toString().trim();
+            Integer added = parseOptional(raw);
+            if (raw.isEmpty() || added == null || added < 1) {
+                quantity.setError("Enter 1 or more " + unit);
+                return;
+            }
+            dialog.dismiss();
+            boolean scheduleReminder = dailyUnits > 0 && medication.endDateEpochDay == null && autoRemind.isChecked();
+            io.execute(() -> {
+                long now = System.currentTimeMillis();
+                ZoneId zone = ZoneId.systemDefault();
+                RoomStockRepository stockRepo = new RoomStockRepository(dao);
+                MedicationEntity updated = stockRepo.recordRefill(
+                        medication.medicationId, added, null, "Refill +" + added + " " + unit, now, zone);
+                if (updated != null) {
+                    RefillReminderScheduler.cancel(getApplicationContext(), updated.medicationId);
+                    if (scheduleReminder) {
+                        RoomStockRepository.StockSummary post = stockRepo.computeForMedication(
+                                updated, dao.activeSchedules(updated.medicationId), now, zone);
+                        LocalDate suggested = post.prediction.getSuggestedRefillDate();
+                        if (suggested != null) {
+                            long at = suggested.atTime(9, 0).atZone(zone).toInstant().toEpochMilli();
+                            if (at > now) {
+                                updated.refillReminderAtEpochMs = at;
+                                updated.updatedAtEpochMs = now;
+                                dao.updateMedication(updated);
+                                RefillReminderScheduler.schedule(getApplicationContext(), updated.medicationId, at);
+                            }
+                        }
+                    }
+                }
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "Added " + added + " " + unit + " to stock.", Toast.LENGTH_SHORT).show();
+                    refreshData();
+                });
             });
         }));
         dialog.show();
@@ -1031,10 +1171,18 @@ public final class MainActivity extends Activity {
         String times = schedules.isEmpty() ? "Schedule not set" : "Daily · " + joinTimes(schedules);
         add(card, text(times, 13, ui.textSecondary, false), 0, dp(4));
         if (currentStock(med) != null) {
-            boolean low = isLowStock(med);
-            String stockLabel = (snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder: " : "Stock count: ")
-                    + currentStock(med) + " " + stockUnit(med);
-            add(card, text(stockLabel, 13, low ? ui.error : ui.textMuted, low), 0, dp(6));
+            RoomStockRepository.StockSummary summary = stockSummary(med);
+            RefillPrediction prediction = summary == null ? null : summary.prediction;
+            boolean attention = isLowStock(med);
+            StringBuilder stockLabel = new StringBuilder();
+            stockLabel.append(snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder: " : "Stock count: ")
+                    .append(currentStock(med)).append(" ").append(stockUnit(med));
+            if (prediction != null && prediction.isCoveredThroughEndDate()) {
+                stockLabel.append(" · Covered through end date");
+            } else if (prediction != null && prediction.getEstimatedDaysRemaining() != null) {
+                stockLabel.append(" · ~").append(prediction.getEstimatedDaysRemaining()).append("d left");
+            }
+            add(card, text(stockLabel.toString(), 13, attention ? ui.error : ui.textMuted, attention), 0, dp(6));
         }
 
         addHairline(card);
@@ -1139,12 +1287,21 @@ public final class MainActivity extends Activity {
         infoCard(page, "Comparable period summary", message);
     }
 
+    @Nullable
+    private RoomStockRepository.StockSummary stockSummary(MedicationEntity med) {
+        return med == null ? null : snapshot.stockSummaries.get(med.medicationId);
+    }
+
     private boolean isLowStock(MedicationEntity med) {
+        RoomStockRepository.StockSummary summary = stockSummary(med);
+        if (summary != null) return summary.prediction.needsAttention();
         Integer current = currentStock(med);
         return current != null && med.lowStockThreshold != null && current <= med.lowStockThreshold;
     }
 
     private Integer currentStock(MedicationEntity med) {
+        RoomStockRepository.StockSummary summary = stockSummary(med);
+        if (summary != null && summary.currentRemaining != null) return summary.currentRemaining;
         return snapshot.stockRemaining.containsKey(med.medicationId)
                 ? snapshot.stockRemaining.get(med.medicationId) : med.stockCount;
     }
@@ -1154,23 +1311,165 @@ public final class MainActivity extends Activity {
                 ? stockUnit(med.dosageForm) : med.stockUnitLabel;
     }
 
+    private int stockUrgencyRank(MedicationEntity med) {
+        RoomStockRepository.StockSummary summary = stockSummary(med);
+        if (summary == null || summary.currentRemaining == null) return 5;
+        switch (summary.prediction.getLevel()) {
+            case DEPLETED: return 0;
+            case CRITICAL: return 1;
+            case LOW: return 2;
+            case SUFFICIENT: return 3;
+            case COVERED_THROUGH_END_DATE: return 4;
+            default: return 5;
+        }
+    }
+
+    private String stockLevelLabel(RefillPrediction.StockLevel level) {
+        switch (level) {
+            case DEPLETED: return "Out of stock";
+            case CRITICAL: return "Critical";
+            case LOW: return "Running low";
+            case COVERED_THROUGH_END_DATE: return "Covered";
+            case SUFFICIENT: return "Sufficient";
+            default: return "Count only";
+        }
+    }
+
+    private int stockLevelBg(RefillPrediction.StockLevel level) {
+        switch (level) {
+            case DEPLETED:
+            case CRITICAL: return ui.missedSurface;
+            case LOW: return ui.warningSurface;
+            case COVERED_THROUGH_END_DATE:
+            case SUFFICIENT: return ui.mint;
+            default: return ui.neutralSurface;
+        }
+    }
+
+    private int stockLevelFg(RefillPrediction.StockLevel level) {
+        switch (level) {
+            case DEPLETED:
+            case CRITICAL: return ui.error;
+            case LOW: return ui.deepForest;
+            case COVERED_THROUGH_END_DATE:
+            case SUFFICIENT: return ui.deepForest;
+            default: return ui.textSecondary;
+        }
+    }
+
+    private String stockPrimaryLine(MedicationEntity med, @Nullable RoomStockRepository.StockSummary summary) {
+        Integer remaining = currentStock(med);
+        if (remaining == null) return "No stock estimate entered";
+        boolean estimated = summary != null ? summary.estimatedFromDoses : snapshot.stockRemaining.containsKey(med.medicationId);
+        return (estimated ? "Estimated remainder: " : "Stock count: ") + remaining + " " + stockUnit(med);
+    }
+
+    @Nullable
+    private String stockPredictionLine(MedicationEntity med, @Nullable RefillPrediction prediction) {
+        if (prediction == null) return null;
+        if (prediction.isCoveredThroughEndDate() && prediction.getCourseEndDate() != null) {
+            return "Supply covers through end date (" + prediction.getCourseEndDate()
+                    .format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())) + ")";
+        }
+        if (med.paused) return "Schedule is paused · daily usage countdown is paused";
+        if (prediction.getLevel() == RefillPrediction.StockLevel.NO_ESTIMATE) {
+            return "Add units per scheduled dose to predict days left";
+        }
+        if (prediction.getEstimatedDaysRemaining() != null && prediction.getPredictedRunOutDate() != null) {
+            String date = prediction.getPredictedRunOutDate()
+                    .format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault()));
+            return "About " + prediction.getEstimatedDaysRemaining() + " days left · estimated until " + date;
+        }
+        return null;
+    }
+
+    private void stockProgressBar(LinearLayout parent, MedicationEntity med, @Nullable RoomStockRepository.StockSummary summary) {
+        Integer remaining = currentStock(med);
+        if (remaining == null) return;
+        int baseline = med.stockCount == null ? Math.max(1, remaining) : Math.max(1, Math.max(med.stockCount, remaining));
+        int pct = remaining <= 0 ? 0 : Math.max(4, Math.min(100, Math.round(100f * remaining / baseline)));
+        RefillPrediction.StockLevel level = summary == null ? RefillPrediction.StockLevel.NO_ESTIMATE : summary.prediction.getLevel();
+        int fillColor = (level == RefillPrediction.StockLevel.DEPLETED || level == RefillPrediction.StockLevel.CRITICAL)
+                ? ui.error
+                : (level == RefillPrediction.StockLevel.LOW ? ui.warning : ui.success);
+
+        FrameLayout track = new FrameLayout(this);
+        track.setBackground(ui.roundedBorder(ui.softSage, ui.divider, 1, 8));
+        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(-1, dp(10));
+        trackParams.bottomMargin = dp(10);
+        if (pct > 0) {
+            LinearLayout row = horizontal();
+            View fill = new View(this);
+            fill.setBackground(ui.rounded(fillColor, 8));
+            row.addView(fill, new LinearLayout.LayoutParams(0, dp(10), pct));
+            if (pct < 100) {
+                row.addView(new View(this), new LinearLayout.LayoutParams(0, dp(10), 100 - pct));
+            }
+            track.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        }
+        parent.addView(track, trackParams);
+    }
+
     private void addLowStockNotices(LinearLayout page) {
-        int count = 0;
-        for (MedicationEntity med : snapshot.medications) if (!med.archived && isLowStock(med)) count++;
-        if (count == 0) return;
-        LinearLayout notice = whiteCard(page);
-        notice.setBackground(round(ui.warningSurface, 18));
-        add(notice, text(count == 1 ? "Low stock notice" : "Low stock notices", 16, ui.deepForest, true), 0, dp(4));
-        add(notice, text("Your entered stock estimate is at or below its notice level. Update the count when you check your supply.", 13, ui.textSecondary, false), 0, dp(10));
+        List<MedicationEntity> lowMeds = new ArrayList<>();
+        boolean anyCritical = false;
         for (MedicationEntity med : snapshot.medications) {
             if (!med.archived && isLowStock(med)) {
-                actionButton(notice, med.name + " · " + currentStock(med) + " " + stockUnit(med), false, () -> {
-                    selectedMedicationId = med.medicationId;
-                    detailsReturnScreen = "home";
-                    screen = "details";
-                    render();
-                });
+                lowMeds.add(med);
+                RoomStockRepository.StockSummary s = stockSummary(med);
+                if (s != null && (s.prediction.getLevel() == RefillPrediction.StockLevel.DEPLETED
+                        || s.prediction.getLevel() == RefillPrediction.StockLevel.CRITICAL)) {
+                    anyCritical = true;
+                }
             }
+        }
+        if (lowMeds.isEmpty()) return;
+        lowMeds.sort((a, b) -> Integer.compare(stockUrgencyRank(a), stockUrgencyRank(b)));
+
+        LinearLayout notice = whiteCard(page);
+        notice.setBackground(round(anyCritical ? ui.missedSurface : ui.warningSurface, 18));
+        add(notice, text(lowMeds.size() == 1 ? "Stock & refill notice" : "Stock & refill notices", 16, ui.deepForest, true), 0, dp(4));
+        if (!simpleView) {
+            add(notice, text("Based on your entered stock and reported Taken doses. Check your supply directly before refilling.", 13, ui.textSecondary, false), 0, dp(10));
+        }
+        for (int i = 0; i < lowMeds.size(); i++) {
+            MedicationEntity med = lowMeds.get(i);
+            RoomStockRepository.StockSummary summary = stockSummary(med);
+            RefillPrediction prediction = summary == null ? null : summary.prediction;
+            if (i > 0) addHairline(notice);
+
+            LinearLayout header = horizontal();
+            header.addView(text(med.name, 16, ui.textPrimary, true), new LinearLayout.LayoutParams(0, -2, 1));
+            if (prediction != null) {
+                statusPill(header, stockLevelLabel(prediction.getLevel()),
+                        stockLevelBg(prediction.getLevel()), stockLevelFg(prediction.getLevel()));
+            }
+            add(notice, header, 0, dp(4));
+
+            StringBuilder desc = new StringBuilder();
+            desc.append(Math.max(0, currentStock(med) == null ? 0 : currentStock(med))).append(" ").append(stockUnit(med)).append(" left");
+            if (prediction != null && prediction.getEstimatedDaysRemaining() != null && prediction.getPredictedRunOutDate() != null) {
+                desc.append(" · ~").append(prediction.getEstimatedDaysRemaining()).append(" days (until ")
+                        .append(prediction.getPredictedRunOutDate().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())))
+                        .append(")");
+            }
+            add(notice, text(desc.toString(), 14, ui.textSecondary, false), 0, dp(8));
+
+            LinearLayout btnRow = horizontal();
+            Button refillBtn = baseButton("Log refill", true);
+            refillBtn.setOnClickListener(v -> promptAddRefill(med));
+            Button detailsBtn = baseButton("Details", false);
+            detailsBtn.setOnClickListener(v -> {
+                selectedMedicationId = med.medicationId;
+                detailsReturnScreen = "home";
+                screen = "details";
+                render();
+            });
+            btnRow.addView(refillBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            dlp.leftMargin = dp(8);
+            btnRow.addView(detailsBtn, dlp);
+            add(notice, btnRow, 0, dp(4));
         }
     }
 
@@ -1230,7 +1529,7 @@ public final class MainActivity extends Activity {
             getPreferences(MODE_PRIVATE).edit().putBoolean("simple_view", checked).apply();
             render();
         });
-        actionButton(page, "Review stock", false, () -> { screen = "stock"; render(); });
+        actionButton(page, "Review stock", false, () -> { stockReturnScreen = "profile"; screen = "stock"; render(); });
         infoCard(page, "Caregiver sharing", "Sharing is not enabled. MEDORA will require verified accounts and secure server permissions before any information can be shared. The planned shared view is a weekly summary only.");
         actionButton(page, "Preview weekly summary", false, () -> { screen = "caregiver-preview"; render(); });
         AlarmManager alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
@@ -1430,15 +1729,83 @@ public final class MainActivity extends Activity {
         add(overview, text(med.paused ? "PAUSED IN MEDORA" : "ACTIVE MEDICATION", 12, ui.forestGreen, true), 0, dp(6));
         add(overview, text(med.name, 24, ui.deepForest, true), 0, dp(4));
         add(overview, text(value(med.dosage) + " · " + value(med.dosageForm), 17, ui.textPrimary, true), 0, dp(8));
-        if (currentStock(med) != null) {
-            add(overview, text((snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder: " : "Stock count: ")
-                    + currentStock(med) + " " + stockUnit(med), 16, ui.textPrimary, true), 0, dp(6));
-            add(overview, text(snapshot.stockRemaining.containsKey(med.medicationId)
-                    ? "Estimate subtracts only doses you reported as Taken since you checked the stock. Not recorded remains unknown."
-                    : "This is the count you entered. Enter units used per scheduled dose to estimate a remainder.", 13, ui.textSecondary, false), 0, dp(6));
-            if (isLowStock(med)) add(overview, text("Stock is at or below your low-stock notice level.", 14, ui.error, true), 0, dp(6));
-        }
         add(overview, text("Dosage description entered by you. Follow your prescription, not guidance from MEDORA.", 13, ui.textMuted, false), 0, dp(2));
+
+        LinearLayout stockCard = whiteCard(page);
+        RoomStockRepository.StockSummary stockSum = stockSummary(med);
+        RefillPrediction prediction = stockSum == null ? null : stockSum.prediction;
+        LinearLayout stockHeader = horizontal();
+        stockHeader.addView(text("Stock & refill prediction", 18, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+        if (prediction != null && currentStock(med) != null) {
+            statusPill(stockHeader, stockLevelLabel(prediction.getLevel()),
+                    stockLevelBg(prediction.getLevel()), stockLevelFg(prediction.getLevel()));
+        }
+        add(stockCard, stockHeader, 0, dp(8));
+
+        if (currentStock(med) == null) {
+            add(stockCard, text("No stock count entered yet. Add your current supply to track estimated remaining units and refill dates.", 14, ui.textSecondary, false), 0, dp(10));
+            actionButton(stockCard, "Add stock count", false, () -> promptStockUpdate(med));
+        } else {
+            stockProgressBar(stockCard, med, stockSum);
+            labelValue(stockCard, snapshot.stockRemaining.containsKey(med.medicationId) ? "Estimated remainder" : "Your entered stock count",
+                    currentStock(med) + " " + stockUnit(med));
+            if (prediction != null && prediction.getScheduledDailyUnits() > 0) {
+                labelValue(stockCard, "Daily scheduled use", prediction.getScheduledDailyUnits() + " " + stockUnit(med) + " / day");
+            } else if (med.paused) {
+                labelValue(stockCard, "Daily scheduled use", "Paused");
+            }
+            if (prediction != null && prediction.isCoveredThroughEndDate() && prediction.getCourseEndDate() != null) {
+                labelValue(stockCard, "Supply outlook", "Covers through end date ("
+                        + prediction.getCourseEndDate().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())) + ")");
+            } else if (prediction != null && prediction.getEstimatedDaysRemaining() != null && prediction.getPredictedRunOutDate() != null) {
+                labelValue(stockCard, "Estimated supply", "~" + prediction.getEstimatedDaysRemaining() + " days (until "
+                        + prediction.getPredictedRunOutDate().format(DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.getDefault())) + ")");
+                if (prediction.getSuggestedRefillDate() != null && prediction.getLeadDays() > 0) {
+                    labelValue(stockCard, "Suggested refill date", prediction.getSuggestedRefillDate()
+                            .format(DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.getDefault()))
+                            + " (" + prediction.getLeadDays() + " days before)");
+                }
+            }
+            if (!simpleView && prediction != null && prediction.getObservedDailyUnits() != null
+                    && prediction.getScheduledDailyUnits() > 0
+                    && Math.abs(prediction.getObservedDailyUnits() - prediction.getScheduledDailyUnits()) >= 0.15 * prediction.getScheduledDailyUnits()
+                    && prediction.getObservedDaysRemaining() != null) {
+                add(stockCard, text(String.format(Locale.getDefault(),
+                        "Recent 14-day reported pace (~%.1f %s/day) would last about %d days.",
+                        prediction.getObservedDailyUnits(), stockUnit(med), prediction.getObservedDaysRemaining()),
+                        13, ui.textSecondary, false), 0, dp(6));
+            }
+            if (isLowStock(med)) {
+                add(stockCard, text("Stock estimate needs attention. Check your supply directly before refilling.", 14, ui.error, true), 0, dp(6));
+            }
+            add(stockCard, text(snapshot.stockRemaining.containsKey(med.medicationId)
+                    ? "Estimate subtracts only doses you reported as Taken since you last checked stock. Not recorded remains unknown."
+                    : "Enter units used per scheduled dose in Edit medication to estimate days remaining.", 13, ui.textMuted, false), 0, dp(8));
+
+            actionButton(stockCard, "Add refill", true, () -> promptAddRefill(med));
+            actionButton(stockCard, "Update count", false, () -> promptStockUpdate(med));
+            actionButton(stockCard, med.refillReminderAtEpochMs == null ? "Set refill reminder" : "Change refill reminder", false,
+                    () -> chooseRefillReminder(med));
+            if (med.refillReminderAtEpochMs != null) {
+                actionButton(stockCard, "Remove refill reminder", false, () -> clearRefillReminder(med));
+            }
+
+            if (!simpleView && stockSum != null && !stockSum.recentEvents.isEmpty()) {
+                addHairline(stockCard);
+                add(stockCard, text("Recent stock updates", 13, ui.forestGreen, true), 0, dp(6));
+                int evShown = 0;
+                for (StockEventEntity ev : stockSum.recentEvents) {
+                    if (evShown++ >= 3) break;
+                    String when = Instant.ofEpochMilli(ev.createdAtEpochMs).atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.getDefault()));
+                    String prefix = StockEventEntity.TYPE_REFILL.equals(ev.eventType) ? "Refill +" + ev.deltaUnits
+                            : StockEventEntity.TYPE_INITIAL.equals(ev.eventType) ? "Initial count " + ev.resultingBaselineCount
+                            : "Adjusted to " + ev.resultingBaselineCount;
+                    add(stockCard, text(prefix + " " + stockUnit(med) + " · " + when, 13, ui.textSecondary, false), 0, dp(3));
+                }
+            }
+        }
+
         LinearLayout scheduleCard = whiteCard(page);
         add(scheduleCard, text("Schedule and reminders", 18, ui.deepForest, true), 0, dp(8));
         labelValue(scheduleCard, "Frequency", "Daily");
@@ -1451,11 +1818,6 @@ public final class MainActivity extends Activity {
             String reminderAt = Instant.ofEpochMilli(med.refillReminderAtEpochMs).atZone(ZoneId.systemDefault())
                     .format(DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a", Locale.getDefault()));
             labelValue(scheduleCard, "Refill reminder", reminderAt);
-        }
-        if (med.stockCount != null) {
-            actionButton(scheduleCard, med.refillReminderAtEpochMs == null ? "Set refill reminder" : "Change refill reminder", false,
-                    () -> chooseRefillReminder(med));
-            if (med.refillReminderAtEpochMs != null) actionButton(scheduleCard, "Remove refill reminder", false, () -> clearRefillReminder(med));
         }
         LinearLayout prescription = whiteCard(page);
         add(prescription, text("Prescription photo", 18, ui.deepForest, true), 0, dp(6));
@@ -1517,8 +1879,11 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseRefillReminder(MedicationEntity med) {
-        LocalDate initial = LocalDate.now().plusDays(1);
-        new DatePickerDialog(this, (picker, year, month, day) -> {
+        RoomStockRepository.StockSummary summary = stockSummary(med);
+        LocalDate suggested = summary == null ? null : summary.prediction.getSuggestedRefillDate();
+        LocalDate tomorrow = LocalDate.now().plusDays(1);
+        LocalDate initial = suggested != null && !suggested.isBefore(tomorrow) ? suggested : tomorrow;
+        DatePickerDialog pickerDialog = new DatePickerDialog(this, (picker, year, month, day) -> {
             LocalDate picked = LocalDate.of(year, month + 1, day);
             long at = picked.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
             if (at <= System.currentTimeMillis()) {
@@ -1543,7 +1908,11 @@ public final class MainActivity extends Activity {
                     } else Toast.makeText(this, "Refill reminder scheduled for 9:00 AM.", Toast.LENGTH_LONG).show();
                 });
             });
-        }, initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth()).show();
+        }, initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth());
+        if (suggested != null) {
+            pickerDialog.setTitle("Suggested: " + suggested.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())));
+        }
+        pickerDialog.show();
     }
 
     private void clearRefillReminder(MedicationEntity med) {
@@ -1701,6 +2070,7 @@ public final class MainActivity extends Activity {
                 existing == null || existing.stockUnitsPerDose == null ? "" : String.valueOf(existing.stockUnitsPerDose));
         add(reminderStockCard, text("MEDORA subtracts only doses you report as Taken after the stock count was checked.", 13, ui.textMuted, false), 0, dp(12));
         thresholdInput = formField(reminderStockCard, "Low-stock notice level · Optional", "Show a notice at this number", InputType.TYPE_CLASS_NUMBER, existing == null || existing.lowStockThreshold == null ? "" : String.valueOf(existing.lowStockThreshold));
+        addRefillLeadDaysSelector(reminderStockCard);
         add(reminderStockCard, text("This estimate is not a verified count. Check your supply directly.", 13, ui.textMuted, false), 0, dp(2));
 
         actionButton(page, editing ? "Save changes" : "Save Medication", true, this::saveMedication);
@@ -1746,6 +2116,41 @@ public final class MainActivity extends Activity {
         add(parent, row, 0, dp(4));
     }
 
+    private void addRefillLeadDaysSelector(LinearLayout parent) {
+        add(parent, text("Refill notice lead time · Optional", 14, ui.textPrimary, true), 0, dp(8));
+        LinearLayout row = horizontal();
+        int[] values = {3, 5, 7, 0};
+        String[] labels = {"3 days", "5 days", "7 days", "Off"};
+        final List<TextView> pills = new ArrayList<>();
+        Runnable syncPills = () -> {
+            for (int i = 0; i < values.length; i++) {
+                boolean selected = values[i] == formRefillLeadDays;
+                TextView p = pills.get(i);
+                p.setBackground(round(selected ? ui.forestGreen : ui.softSage, 14));
+                p.setTextColor(selected ? ui.surface : ui.deepForest);
+                p.setContentDescription("Refill notice lead time " + labels[i] + (selected ? ", selected" : ""));
+            }
+        };
+        for (int i = 0; i < values.length; i++) {
+            int val = values[i];
+            TextView pill = text(labels[i], 13, ui.deepForest, true);
+            pill.setGravity(Gravity.CENTER);
+            pill.setMinHeight(dp(44));
+            pill.setFocusable(true);
+            pill.setClickable(true);
+            pill.setOnClickListener(v -> {
+                formRefillLeadDays = val;
+                syncPills.run();
+            });
+            pills.add(pill);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (i > 0) lp.leftMargin = dp(6);
+            row.addView(pill, lp);
+        }
+        syncPills.run();
+        add(parent, row, 0, dp(6));
+    }
+
     private void loadForm(MedicationEntity med) {
         formTimes.clear();
         for (MedicationScheduleEntity row : snapshot.schedules.getOrDefault(med.medicationId, Collections.emptyList())) {
@@ -1753,6 +2158,7 @@ public final class MainActivity extends Activity {
         }
         if (formTimes.isEmpty()) formTimes.add(LocalTime.of(8, 0));
         formDosageForm = value(med.dosageForm);
+        formRefillLeadDays = med.refillLeadDays == null ? RefillPredictionCalculator.DEFAULT_REFILL_LEAD_DAYS : med.refillLeadDays;
         formStart = snapshot.schedules.getOrDefault(med.medicationId, Collections.emptyList()).isEmpty()
                 ? LocalDate.now() : LocalDate.ofEpochDay(snapshot.schedules.get(med.medicationId).get(0).effectiveFromEpochDay);
         formEnd = med.endDateEpochDay == null ? null : LocalDate.ofEpochDay(med.endDateEpochDay);
@@ -1761,7 +2167,8 @@ public final class MainActivity extends Activity {
     private void clearForm() {
         nameInput = null; dosageInput = null; stockInput = null; thresholdInput = null; stockUnitsInput = null; stockUnitInput = null;
         formTimesValue = null; formStartValue = null; formEndValue = null; remindersSwitch = null; formTimesChipContainer = null;
-        formTimes.clear(); formStart = LocalDate.now(); formEnd = null; formDosageForm = "Tablet"; editingMedicationId = null;
+        formTimes.clear(); formStart = LocalDate.now(); formEnd = null; formDosageForm = "Tablet";
+        formRefillLeadDays = RefillPredictionCalculator.DEFAULT_REFILL_LEAD_DAYS; editingMedicationId = null;
     }
 
     private void openForm(String medicationId) {
@@ -1918,6 +2325,7 @@ public final class MainActivity extends Activity {
         if (formTimes.isEmpty()) { updateFormTimes(); new AlertDialog.Builder(this).setMessage("Add at least one scheduled time.").setPositiveButton("OK", null).show(); return; }
         if (formEnd != null && formEnd.isBefore(formStart)) { new AlertDialog.Builder(this).setMessage("End date must be on or after the start date.").setPositiveButton("OK", null).show(); return; }
         String form = formDosageForm;
+        int leadDays = formRefillLeadDays;
         String id = editingMedicationId == null ? UUID.randomUUID().toString() : editingMedicationId;
         long now = System.currentTimeMillis();
         boolean reminders = remindersSwitch != null && remindersSwitch.isChecked();
@@ -1944,6 +2352,9 @@ public final class MainActivity extends Activity {
                     end == null ? null : end.toEpochDay(),
                     old == null ? null : old.prescriptionImageUri,
                     old == null ? null : old.refillReminderAtEpochMs,
+                    leadDays,
+                    old == null ? null : old.lastRefillQuantity,
+                    old == null ? null : old.lastRefilledAtEpochMs,
                     old == null ? now : old.createdAtEpochMs, now);
             LocalDate today = LocalDate.now();
             LocalTime nowTime = LocalTime.now();
@@ -1967,6 +2378,14 @@ public final class MainActivity extends Activity {
                         scheduleStart.toEpochDay(), end == null ? null : end.toEpochDay()));
             }
             dao.saveMedicationAndSchedules(med, replacements, old == null, today.toEpochDay(), now);
+            if (stockValue != null && (old == null || !java.util.Objects.equals(old.stockCount, stockValue))) {
+                int prev = old == null || old.stockCount == null ? 0 : old.stockCount;
+                String eventType = (old == null || old.stockCount == null)
+                        ? StockEventEntity.TYPE_INITIAL : StockEventEntity.TYPE_MANUAL_ADJUSTMENT;
+                dao.insertStockEvent(new StockEventEntity(
+                        UUID.randomUUID().toString(), id, eventType,
+                        stockValue - prev, stockValue, now, "Saved in medication form"));
+            }
             runOnUiThread(() -> {
                 clearForm(); selectedMedicationId = id; detailsReturnScreen = "medicines"; screen = "details";
                 refreshData();
@@ -2080,7 +2499,12 @@ public final class MainActivity extends Activity {
     private void recordOutcome(DoseOccurrenceEntity row, DoseStatus status) {
         io.execute(() -> {
             int count = dao.recordOutcomeOnce(row.occurrenceId, status.name(), System.currentTimeMillis());
-            if (count == 1) ReminderScheduler.cancel(getApplicationContext(), row.occurrenceId);
+            if (count == 1) {
+                ReminderScheduler.cancel(getApplicationContext(), row.occurrenceId);
+                if (status == DoseStatus.TAKEN) {
+                    StockAlertEvaluator.evaluateAfterDoseTaken(getApplicationContext(), row.occurrenceId);
+                }
+            }
             runOnUiThread(() -> {
                 if (count == 1) confirmation(status);
                 else new AlertDialog.Builder(this).setMessage("This dose already has a recorded outcome.").setPositiveButton("OK", null).show();
@@ -2538,6 +2962,7 @@ public final class MainActivity extends Activity {
         Map<String,List<MedicationScheduleEntity>> schedules = new HashMap<>();
         Map<String,List<DoseOccurrenceEntity>> history = new HashMap<>();
         Map<String,Integer> stockRemaining = new HashMap<>();
+        Map<String,RoomStockRepository.StockSummary> stockSummaries = new HashMap<>();
         AdherenceSummary weekSummary = emptySummary();
         AdherenceSummary previousWeekSummary = emptySummary();
         AdherenceSummary monthSummary = emptySummary();

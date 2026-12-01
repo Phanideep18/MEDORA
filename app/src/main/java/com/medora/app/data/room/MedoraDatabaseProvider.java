@@ -23,6 +23,24 @@ public final class MedoraDatabaseProvider {
             database.execSQL("UPDATE medications SET stockUnitLabel = CASE WHEN lower(dosageForm) = 'liquid' THEN 'bottles' WHEN lower(dosageForm) = 'capsule' THEN 'capsules' ELSE 'tablets' END");
         }
     };
+    private static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE medications ADD COLUMN refillLeadDays INTEGER");
+            database.execSQL("ALTER TABLE medications ADD COLUMN lastRefillQuantity INTEGER");
+            database.execSQL("ALTER TABLE medications ADD COLUMN lastRefilledAtEpochMs INTEGER");
+            database.execSQL("CREATE TABLE IF NOT EXISTS `stock_events` ("
+                    + "`eventId` TEXT NOT NULL, "
+                    + "`medicationId` TEXT NOT NULL, "
+                    + "`eventType` TEXT NOT NULL, "
+                    + "`deltaUnits` INTEGER NOT NULL, "
+                    + "`resultingBaselineCount` INTEGER NOT NULL, "
+                    + "`createdAtEpochMs` INTEGER NOT NULL, "
+                    + "`note` TEXT, "
+                    + "PRIMARY KEY(`eventId`), "
+                    + "FOREIGN KEY(`medicationId`) REFERENCES `medications`(`medicationId`) ON UPDATE NO ACTION ON DELETE CASCADE)");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_stock_events_medicationId_createdAtEpochMs` ON `stock_events` (`medicationId`, `createdAtEpochMs`)");
+        }
+    };
     private static volatile MedoraDatabase instance;
     private MedoraDatabaseProvider() {}
 
@@ -35,6 +53,7 @@ public final class MedoraDatabaseProvider {
                     local = Room.databaseBuilder(context.getApplicationContext(), MedoraDatabase.class, "medora.db")
                             .addMigrations(MIGRATION_1_2)
                             .addMigrations(MIGRATION_2_3)
+                            .addMigrations(MIGRATION_3_4)
                             .build();
                     instance = local;
                 }

@@ -303,7 +303,10 @@ public final class ReminderAlarmActivity extends Activity {
         final String targetId = occurrenceId;
         io.execute(() -> {
             MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext()).medicationDao();
-            dao.recordOutcomeOnce(targetId, status.name(), System.currentTimeMillis());
+            int changed = dao.recordOutcomeOnce(targetId, status.name(), System.currentTimeMillis());
+            if (changed == 1 && status == DoseStatus.TAKEN) {
+                StockAlertEvaluator.evaluateAfterDoseTaken(getApplicationContext(), targetId);
+            }
             ReminderScheduler.cancel(getApplicationContext(), targetId);
             sendBroadcast(new Intent(ReminderReceiver.ACTION_ALARM_FIRED).setPackage(getPackageName()));
             runOnUiThread(() -> {

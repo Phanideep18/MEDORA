@@ -119,6 +119,21 @@ public abstract class MedicationDao {
     @Query("SELECT * FROM dose_occurrences WHERE medicationId = :medicationId ORDER BY scheduledAtEpochMs DESC")
     public abstract List<DoseOccurrenceEntity> occurrencesForMedication(String medicationId);
 
+    @Query("SELECT * FROM dose_occurrences WHERE medicationId = :medicationId AND scheduledAtEpochMs >= :fromEpochMs AND scheduledAtEpochMs <= :toEpochMs ORDER BY scheduledAtEpochMs")
+    public abstract List<DoseOccurrenceEntity> recentOccurrencesForMedication(String medicationId, long fromEpochMs, long toEpochMs);
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    public abstract long insertStockEvent(StockEventEntity event);
+
+    @Query("SELECT * FROM stock_events WHERE medicationId = :medicationId ORDER BY createdAtEpochMs DESC LIMIT 20")
+    public abstract List<StockEventEntity> recentStockEvents(String medicationId);
+
+    @Transaction
+    public void applyStockBaselineChange(MedicationEntity medication, StockEventEntity event) {
+        updateMedication(medication);
+        if (event != null) insertStockEvent(event);
+    }
+
     @Query("SELECT d.* FROM dose_occurrences AS d " +
             "INNER JOIN medication_schedules AS s ON s.scheduleId = d.scheduleId " +
             "INNER JOIN medications AS m ON m.medicationId = d.medicationId " +
