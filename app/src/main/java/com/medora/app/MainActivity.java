@@ -50,12 +50,19 @@ import com.medora.app.data.room.MedicationEntity;
 import com.medora.app.data.room.MedicationScheduleEntity;
 import com.medora.app.data.room.MedoraDatabase;
 import com.medora.app.data.room.MedoraDatabaseProvider;
+import com.medora.app.data.room.RoomCalendarRepository;
 import com.medora.app.data.room.RoomDoseOutcomeRepository;
 import com.medora.app.data.room.RoomScheduleRepository;
 import com.medora.app.data.room.RoomStockRepository;
 import com.medora.app.data.room.StockEventEntity;
+import com.medora.app.domain.AdherenceCalculator;
+import com.medora.app.domain.AdherenceReportBuilder;
+import com.medora.app.domain.AdherenceReportInsight;
 import com.medora.app.domain.AdherenceSummary;
+import com.medora.app.domain.CalendarTimelineItem;
 import com.medora.app.domain.DoseStatus;
+import com.medora.app.domain.MedicationAdherenceBreakdown;
+import com.medora.app.domain.MedicationCalendarBuilder;
 import com.medora.app.domain.NonNegativeQuantityParser;
 import com.medora.app.domain.RefillPrediction;
 import com.medora.app.domain.RefillPredictionCalculator;
@@ -93,6 +100,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_PDF = 505;
     private static final int REQUEST_PRESCRIPTION_IMAGE = 506;
     private static final int REQUEST_REFILL_NOTIFICATIONS = 507;
+    private static final int REQUEST_EXPORT_ADHERENCE_PDF = 508;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault());
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.getDefault());
 
@@ -108,7 +116,14 @@ public final class MainActivity extends Activity {
     private String formReturnScreen = "medicines";
     private String detailsReturnScreen = "medicines";
     private String stockReturnScreen = "profile";
+    private String calendarReturnScreen = "home";
+    private String recordReturnScreen = "home";
     private String medicineFilter = "all";
+    private int insightsPeriodDays = 7;
+    private LocalDate selectedCalendarDate = LocalDate.now();
+    private RoomCalendarRepository.DayTimeline calendarDayTimeline;
+    private Map<LocalDate, MedicationCalendarBuilder.DaySummary> calendarWeekSummaries = new HashMap<>();
+    private boolean calendarLoading;
     private String selectedMedicationId;
     private String selectedOccurrenceId;
     private String editingMedicationId;
@@ -226,6 +241,7 @@ public final class MainActivity extends Activity {
         String launchedForOccurrence = intent.getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
         if (launchedForOccurrence != null) {
             selectedOccurrenceId = launchedForOccurrence;
+            recordReturnScreen = "home";
             screen = "record";
         }
         String launchedForRefillMed = intent.getStringExtra(RefillReminderReceiver.EXTRA_MEDICATION_ID);
@@ -320,8 +336,11 @@ public final class MainActivity extends Activity {
                 screen = "details";
                 break;
             case "record":
-                screen = "home";
+                screen = recordReturnScreen;
                 selectedOccurrenceId = null;
+                break;
+            case "calendar":
+                screen = calendarReturnScreen;
                 break;
             case "archived":
             case "caregiver-preview":
@@ -371,6 +390,31 @@ public final class MainActivity extends Activity {
                     catch (SecurityException ignored) { }
                 }
                 runOnUiThread(() -> { refreshData(); Toast.makeText(this, "Prescription image linked on this device.", Toast.LENGTH_LONG).show(); });
+            });
+            return;
+        }
+        if (requestCode == REQUEST_EXPORT_ADHERENCE_PDF) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            Uri destination = data.getData();
+            boolean is30 = insightsPeriodDays == 30;
+            String periodLabel = is30 ? "Last 30 days" : "Last 7 days";
+            LocalDate end = LocalDate.now();
+            LocalDate start = end.minusDays(is30 ? 29 : 6);
+            String dateRange = start.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))
+                    + " – " + end.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()));
+            AdherenceSummary summary = is30 ? snapshot.monthSummary : snapshot.weekSummary;
+            AdherenceSummary prevSummary = is30 ? snapshot.previousMonthSummary : snapshot.previousWeekSummary;
+            List<MedicationAdherenceBreakdown> breakdowns = new ArrayList<>(is30 ? snapshot.monthBreakdowns : snapshot.weekBreakdowns);
+            List<AdherenceReportInsight> insights = AdherenceReportBuilder.generateInsights(
+                    summary, prevSummary, insightsPeriodDays, breakdowns);
+            io.execute(() -> {
+                try {
+                    DoseHistoryPdfExporter.exportAdherenceReport(
+                            getApplicationContext(), destination, periodLabel, dateRange, summary, breakdowns, insights);
+                    runOnUiThread(() -> Toast.makeText(this, "Adherence report PDF saved.", Toast.LENGTH_LONG).show());
+                } catch (Exception failure) {
+                    runOnUiThread(() -> Toast.makeText(this, "Could not save the PDF. Choose another location and try again.", Toast.LENGTH_LONG).show());
+                }
             });
             return;
         }
@@ -490,29 +534,60 @@ public final class MainActivity extends Activity {
                 }
             }
             RoomDoseOutcomeRepository doseOutcomes = new RoomDoseOutcomeRepository(dao);
+            Instant nowInstant = Instant.ofEpochMilli(now);
+            Instant tomorrowInstant = today.plusDays(1).atStartOfDay(zone).toInstant();
             LocalDate weekStart = today.minusDays(6);
-            loaded.weekSummary = doseOutcomes.summarize(weekStart.atStartOfDay(zone).toInstant(),
-                    today.plusDays(1).atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(now));
+            Instant weekStartInstant = weekStart.atStartOfDay(zone).toInstant();
+            LocalDate monthStart = today.minusDays(29);
+            Instant monthStartInstant = monthStart.atStartOfDay(zone).toInstant();
+
+            List<DoseOccurrence> monthOccurrences = doseOutcomes.loadEligibleDue(
+                    monthStartInstant.toEpochMilli(), tomorrowInstant.toEpochMilli(), now);
+            Map<String, AdherenceReportBuilder.MedicationDescriptor> medDescriptors = new HashMap<>();
+            for (MedicationEntity med : loaded.medications) {
+                medDescriptors.put(med.medicationId, new AdherenceReportBuilder.MedicationDescriptor(
+                        med.medicationId, med.name, med.dosage, med.dosageForm));
+            }
+
+            loaded.weekSummary = AdherenceCalculator.summarize(monthOccurrences, weekStartInstant, tomorrowInstant, nowInstant);
             LocalDate previousWeekStart = weekStart.minusDays(7);
             loaded.previousWeekSummary = doseOutcomes.summarize(previousWeekStart.atStartOfDay(zone).toInstant(),
-                    weekStart.atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(now));
-            LocalDate monthStart = today.minusDays(29);
-            loaded.monthSummary = doseOutcomes.summarize(monthStart.atStartOfDay(zone).toInstant(),
-                    today.plusDays(1).atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(now));
+                    weekStartInstant, nowInstant);
+
+            loaded.monthSummary = AdherenceCalculator.summarize(monthOccurrences, monthStartInstant, tomorrowInstant, nowInstant);
             LocalDate previousMonthStart = monthStart.minusDays(30);
             loaded.previousMonthSummary = doseOutcomes.summarize(previousMonthStart.atStartOfDay(zone).toInstant(),
-                    monthStart.atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(now));
-            for (int offset = 6; offset >= 0; offset--) {
+                    monthStartInstant, nowInstant);
+
+            loaded.weekBreakdowns = AdherenceReportBuilder.buildMedicationBreakdowns(
+                    monthOccurrences, medDescriptors, weekStartInstant, tomorrowInstant, nowInstant);
+            loaded.monthBreakdowns = AdherenceReportBuilder.buildMedicationBreakdowns(
+                    monthOccurrences, medDescriptors, monthStartInstant, tomorrowInstant, nowInstant);
+
+            for (int offset = 29; offset >= 0; offset--) {
                 LocalDate date = today.minusDays(offset);
-                loaded.days.add(new DaySummary(date, doseOutcomes.summarize(date.atStartOfDay(zone).toInstant(),
-                        date.plusDays(1).atStartOfDay(zone).toInstant(), Instant.ofEpochMilli(now))));
+                DaySummary ds = new DaySummary(date, AdherenceCalculator.summarize(
+                        monthOccurrences,
+                        date.atStartOfDay(zone).toInstant(),
+                        date.plusDays(1).atStartOfDay(zone).toInstant(),
+                        nowInstant));
+                loaded.monthDays.add(ds);
+                if (offset < 7) loaded.days.add(ds);
             }
+            RoomCalendarRepository calendarRepo = new RoomCalendarRepository(dao);
+            LocalDate calDate = selectedCalendarDate == null ? today : selectedCalendarDate;
+            LocalDate calWeekStart = calDate.with(java.time.DayOfWeek.MONDAY);
+            RoomCalendarRepository.DayTimeline calTimeline = calendarRepo.loadDay(calDate, zone, now);
+            Map<LocalDate, MedicationCalendarBuilder.DaySummary> calWeek = calendarRepo.loadWeekSummaries(calWeekStart, zone, now);
             runOnUiThread(() -> {
                 if (authRepository().currentUser() == null) {
                     redirectToAuth(null);
                     return;
                 }
                 snapshot = loaded;
+                calendarDayTimeline = calTimeline;
+                calendarWeekSummaries = calWeek;
+                calendarLoading = false;
                 if (!isFinishing()) {
                     render();
                     if (allowAutomaticCloudSync) syncCloudIfLinked();
@@ -538,6 +613,7 @@ public final class MainActivity extends Activity {
             case "onboarding": showOnboarding(); break;
             case "caregiver-preview": showCaregiverPreview(); break;
             case "stock": showStockReview(); break;
+            case "calendar": showCalendar(); break;
             case "form": showForm(); break;
             case "details": showDetails(); break;
             case "record": showRecordDose(); break;
@@ -688,6 +764,7 @@ public final class MainActivity extends Activity {
 
         addLowStockNotices(page);
         addTodayScheduleGrouped(page, today, nextDose);
+        actionButton(page, "Open medication calendar  ›", false, () -> openCalendar(today, "home"));
 
         if (!simpleView) {
             infoCard(page, "Your records, at your pace", "Every outcome helps build a clearer picture of your routine. You can record or update a dose anytime.");
@@ -932,6 +1009,7 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable s) { }
         });
 
+        actionButton(page, "Medication calendar", false, () -> openCalendar(LocalDate.now(), "medicines"));
         LinearLayout secondaryRow = horizontal();
         Button stockBtn = baseButton("Review stock", false);
         stockBtn.setOnClickListener(v -> { stockReturnScreen = "medicines"; screen = "stock"; render(); });
@@ -1199,41 +1277,114 @@ public final class MainActivity extends Activity {
 
     private void showInsights() {
         LinearLayout page = beginScreen("YOUR PROGRESS", "Insights", "A clear, calm view of your self-reported medication routine.");
-        sectionHeading(page, "LAST 7 DAYS", null);
-        LinearLayout metrics = whiteCard(page);
-        add(metrics, text("WEEKLY SUMMARY", 13, ui.forestGreen, true), 0, dp(10));
-        adherenceProgressBar(metrics, snapshot.weekSummary);
-        metricPair(metrics, snapshot.weekSummary);
-        compactSummaryPills(metrics, snapshot.weekSummary);
-        add(metrics, text("Based on what you record, not verified ingestion. Not recorded does not mean not taken.", 12, ui.textMuted, false), 0, dp(2));
 
-        if (!simpleView) {
-            sectionHeading(page, "7-DAY TREND", "Taken / due");
-            addWeeklyBarChart(page);
+        // A. Time period selector
+        LinearLayout selectorRow = horizontal();
+        boolean is30 = insightsPeriodDays == 30;
+        addPeriodSelectorPill(selectorRow, "Last 7 days", !is30, () -> {
+            if (insightsPeriodDays != 7) { insightsPeriodDays = 7; render(); }
+        }, false);
+        addPeriodSelectorPill(selectorRow, "Last 30 days", is30, () -> {
+            if (insightsPeriodDays != 30) { insightsPeriodDays = 30; render(); }
+        }, true);
+        add(page, selectorRow, 0, dp(12));
+
+        LocalDate today = LocalDate.now();
+        LocalDate periodStart = today.minusDays(is30 ? 29 : 6);
+        String rangeLabel = periodStart.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
+                + " – " + today.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()));
+        AdherenceSummary summary = is30 ? snapshot.monthSummary : snapshot.weekSummary;
+        AdherenceSummary previousSummary = is30 ? snapshot.previousMonthSummary : snapshot.previousWeekSummary;
+        List<DaySummary> trendDays = is30 ? snapshot.monthDays : snapshot.days;
+        List<MedicationAdherenceBreakdown> breakdowns = is30 ? snapshot.monthBreakdowns : snapshot.weekBreakdowns;
+
+        // B. Summary metrics
+        sectionHeading(page, is30 ? "LAST 30 DAYS" : "LAST 7 DAYS", rangeLabel);
+        LinearLayout metrics = whiteCard(page);
+        if (!summary.hasScheduledDoses()) {
+            add(metrics, text("No eligible scheduled doses in this period", 16, ui.deepForest, true), 0, dp(6));
+            add(metrics, text("Scheduled doses whose scheduled time has passed will appear here once active.", 14, ui.textSecondary, false), 0, dp(6));
+            actionButton(metrics, "Open medication calendar  ›", false, () -> openCalendar(today, "insights"));
+            addMetricTransparencyCard(page);
+            return;
+        }
+
+        add(metrics, text(is30 ? "30-DAY SUMMARY" : "7-DAY SUMMARY", 13, ui.forestGreen, true), 0, dp(10));
+        adherenceProgressBar(metrics, summary);
+        metricPair(metrics, summary);
+
+        LinearLayout countsRow = horizontal();
+        countsRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+        countsRow.setBackground(ui.rounded(ui.cream, 14));
+        countsRow.addView(text("Total eligible doses", 14, ui.textPrimary, true), new LinearLayout.LayoutParams(0, -2, 1));
+        countsRow.addView(text(String.valueOf(summary.getEligibleDue()), 16, ui.deepForest, true));
+        add(metrics, countsRow, 0, dp(10));
+
+        compactSummaryPills(metrics, summary);
+        if (!summary.hasRecordedOutcomes()) {
+            add(metrics, text("No outcomes recorded yet in this period. Recording coverage is 0%; unrecorded doses remain unknown.",
+                    13, ui.textSecondary, false), 0, dp(4));
+        } else {
+            add(metrics, text("Based on what you record, not verified ingestion. Not recorded does not mean not taken.",
+                    12, ui.textMuted, false), 0, dp(2));
+        }
+
+        // C. Daily trend
+        sectionHeading(page, is30 ? "30-DAY DAILY TREND" : "7-DAY TREND", "Taken / eligible");
+        addPeriodBarChart(page, trendDays, is30);
+
+        if (!simpleView && !is30) {
             sectionHeading(page, "WEEKLY BREAKDOWN", null);
             weeklyTable(page);
-            infoCard(page, "Understanding your records", "Reported-taking rate uses recorded outcomes only. Recording coverage shows how many scheduled doses have a recorded outcome. Unconfirmed doses remain unknown.");
-            addComparablePeriodSummary(page, "previous 7-day period", snapshot.weekSummary, snapshot.previousWeekSummary, 7);
         }
-        LocalDate monthStart = LocalDate.now().minusDays(29);
-        AdherenceSummary month = snapshot.monthSummary;
-        if (!simpleView) {
-            sectionHeading(page, "LAST 30 DAYS", monthStart.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) + " – " + LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())));
-            LinearLayout monthCard = whiteCard(page);
-            adherenceProgressBar(monthCard, month);
-            metricPair(monthCard, month);
-            compactSummaryPills(monthCard, month);
-            add(monthCard, text("No performance comparison is shown when periods are not comparable.", 12, ui.textMuted, false), 0, dp(2));
-            addComparablePeriodSummary(page, "previous 30-day period", month, snapshot.previousMonthSummary, 30);
+
+        // D. Medication-wise breakdown
+        sectionHeading(page, "BY MEDICATION", breakdowns.size() + (breakdowns.size() == 1 ? " medicine" : " medicines"));
+        addMedicationBreakdownSection(page, breakdowns);
+
+        // E. Data-driven insights
+        List<AdherenceReportInsight> reportInsights = AdherenceReportBuilder.generateInsights(
+                summary, previousSummary, insightsPeriodDays, breakdowns);
+        if (!reportInsights.isEmpty()) {
+            sectionHeading(page, "INSIGHTS", null);
+            addInsightsSection(page, reportInsights);
         }
+
+        // G. Export & Calendar shortcuts
+        actionButton(page, "Export " + (is30 ? "30-day" : "7-day") + " report PDF", true,
+                () -> chooseAdherenceReportPdf(is30));
+        actionButton(page, "Open medication calendar  ›", false, () -> openCalendar(today, "insights"));
+
+        // F. Metric transparency
+        addMetricTransparencyCard(page);
     }
 
-    private void addWeeklyBarChart(LinearLayout page) {
+    private void addPeriodSelectorPill(LinearLayout parent, String label, boolean selected, Runnable onClick, boolean leftMargin) {
+        TextView pill = text(label, 14, selected ? ui.surface : ui.deepForest, true);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(12), dp(10), dp(12), dp(10));
+        pill.setMinHeight(dp(48));
+        pill.setBackground(round(selected ? ui.forestGreen : ui.softSage, 16));
+        pill.setFocusable(true);
+        pill.setClickable(true);
+        pill.setContentDescription(label + (selected ? ", selected" : ""));
+        pill.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        if (leftMargin) lp.leftMargin = dp(8);
+        parent.addView(pill, lp);
+    }
+
+    private void addPeriodBarChart(LinearLayout page, List<DaySummary> dayList, boolean compact30Day) {
         LinearLayout chartCard = whiteCard(page);
+        if (dayList == null || dayList.isEmpty()) {
+            add(chartCard, text("No daily trend data available yet.", 14, ui.textSecondary, false), 0, dp(4));
+            return;
+        }
         LinearLayout barsRow = horizontal();
         barsRow.setGravity(Gravity.BOTTOM);
         int maxBarPx = dp(68);
-        for (DaySummary day : snapshot.days) {
+        for (int i = 0; i < dayList.size(); i++) {
+            DaySummary day = dayList.get(i);
             LinearLayout col = vertical();
             col.setGravity(Gravity.CENTER_HORIZONTAL);
             int due = day.summary.getEligibleDue();
@@ -1252,21 +1403,425 @@ public final class MainActivity extends Activity {
                 missMark.setBackground(round(ui.error, 4));
                 track.addView(missMark, new FrameLayout.LayoutParams(-1, dp(6), Gravity.BOTTOM));
             }
-            col.addView(track, new LinearLayout.LayoutParams(dp(18), maxBarPx));
+            col.addView(track, new LinearLayout.LayoutParams(dp(compact30Day ? 12 : 18), maxBarPx));
 
-            TextView ratio = text(due == 0 ? "—" : taken + "/" + due, 11, due == 0 ? ui.textMuted : ui.textSecondary, false);
-            ratio.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.topMargin = dp(6);
-            col.addView(ratio, rlp);
+            if (!compact30Day) {
+                TextView ratio = text(due == 0 ? "—" : taken + "/" + due, 11, due == 0 ? ui.textMuted : ui.textSecondary, false);
+                ratio.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                rlp.topMargin = dp(6);
+                col.addView(ratio, rlp);
+                TextView dayLbl = text(day.day.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())), 12, ui.textPrimary, true);
+                dayLbl.setGravity(Gravity.CENTER);
+                col.addView(dayLbl, matchWrap());
+            } else {
+                boolean showMarker = (i == 0 || i == dayList.size() - 1 || i % 5 == 0);
+                String marker = showMarker ? String.valueOf(day.day.getDayOfMonth()) : "";
+                TextView dayNum = text(marker, 10, i == dayList.size() - 1 ? ui.forestGreen : ui.textMuted, i == dayList.size() - 1);
+                dayNum.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+                dlp.topMargin = dp(4);
+                col.addView(dayNum, dlp);
+            }
 
-            TextView dayLbl = text(day.day.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())), 12, ui.textPrimary, true);
-            dayLbl.setGravity(Gravity.CENTER);
-            col.addView(dayLbl, matchWrap());
-
-            barsRow.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            col.setFocusable(true);
+            col.setClickable(true);
+            col.setContentDescription(day.day.format(DATE) + ", " + taken + " of " + due + " taken. Tap to open calendar.");
+            col.setOnClickListener(v -> openCalendar(day.day, "insights"));
+            if (compact30Day) {
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(24), -2);
+                barsRow.addView(col, clp);
+            } else {
+                barsRow.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            }
         }
-        add(chartCard, barsRow, 0, dp(6));
+        if (compact30Day) {
+            android.widget.HorizontalScrollView hScroll = new android.widget.HorizontalScrollView(this);
+            hScroll.setHorizontalScrollBarEnabled(true);
+            hScroll.addView(barsRow);
+            add(chartCard, hScroll, 0, dp(8));
+        } else {
+            add(chartCard, barsRow, 0, dp(8));
+        }
+        add(chartCard, text("Green fill shows Taken ratio; coral mark shows Not taken only. Tap any day to open the calendar.", 12, ui.textMuted, false), 0, dp(2));
+    }
+
+    private void addMedicationBreakdownSection(LinearLayout page, List<MedicationAdherenceBreakdown> breakdowns) {
+        if (breakdowns == null || breakdowns.isEmpty()) {
+            infoCard(page, "No medication data", "No medications had eligible scheduled doses in this period.");
+            return;
+        }
+        for (MedicationAdherenceBreakdown item : breakdowns) {
+            AdherenceSummary s = item.getSummary();
+            LinearLayout card = whiteCard(page);
+            LinearLayout head = horizontal();
+            LinearLayout titleCol = vertical();
+            titleCol.addView(text(item.getMedicationName(), 17, ui.deepForest, true));
+            titleCol.addView(text(value(item.getDosage()) + " · " + value(item.getDosageForm()), 13, ui.textSecondary, false));
+            head.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
+
+            String adhLabel = s.reportedTakingRatePercent().isPresent()
+                    ? String.format(Locale.getDefault(), "%.0f%% adherence", s.reportedTakingRatePercent().getAsDouble())
+                    : "No outcomes";
+            int pillBg = !s.reportedTakingRatePercent().isPresent() ? ui.neutralSurface
+                    : (s.reportedTakingRatePercent().getAsDouble() >= 80.0 ? ui.mint : ui.warningSurface);
+            int pillFg = !s.reportedTakingRatePercent().isPresent() ? ui.textSecondary : ui.deepForest;
+            statusPill(head, adhLabel, pillBg, pillFg);
+            add(card, head, 0, dp(10));
+
+            adherenceProgressBar(card, s);
+
+            String covText = s.recordingCoveragePercent().isPresent()
+                    ? String.format(Locale.getDefault(), "%.0f%% coverage", s.recordingCoveragePercent().getAsDouble())
+                    : "0% coverage";
+            add(card, text("Eligible: " + s.getEligibleDue()
+                            + " · Taken: " + s.getTaken()
+                            + " · Not taken: " + s.getMarkedNotTaken()
+                            + " · Not recorded: " + s.getUnconfirmed(),
+                    13, ui.textPrimary, false), 0, dp(4));
+            add(card, text("Recording coverage: " + covText, 12, ui.textSecondary, false), 0, dp(2));
+
+            card.setFocusable(true);
+            card.setClickable(true);
+            card.setContentDescription(item.getMedicationName() + ", " + adhLabel + ", " + covText);
+            card.setOnClickListener(v -> {
+                selectedMedicationId = item.getMedicationId();
+                detailsReturnScreen = "insights";
+                screen = "details";
+                render();
+            });
+        }
+    }
+
+    private void addInsightsSection(LinearLayout page, List<AdherenceReportInsight> insights) {
+        for (AdherenceReportInsight insight : insights) {
+            LinearLayout card = whiteCard(page);
+            int bg = insight.getTone() == AdherenceReportInsight.Tone.POSITIVE ? ui.softSage
+                    : (insight.getTone() == AdherenceReportInsight.Tone.ATTENTION ? ui.warningSurface : ui.cream);
+            card.setBackground(round(bg, 18));
+            add(card, text(insight.getTitle(), 15, ui.deepForest, true), 0, dp(4));
+            add(card, text(insight.getDetail(), 14, ui.textSecondary, false), 0, 0);
+        }
+    }
+
+    private void addMetricTransparencyCard(LinearLayout page) {
+        infoCard(page, "How these metrics work",
+                "Recording Coverage = (Taken + Not Taken) / Eligible Doses × 100\n"
+                        + "Recorded Adherence = Taken / (Taken + Not Taken) × 100\n\n"
+                        + "Not recorded doses are never classified as missed or assumed to have been taken.");
+    }
+
+    private void chooseAdherenceReportPdf(boolean is30) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/pdf");
+        intent.putExtra(Intent.EXTRA_TITLE, is30 ? "MEDORA_adherence_report_30d.pdf" : "MEDORA_adherence_report_7d.pdf");
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT_ADHERENCE_PDF);
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(this, "A document picker is not available on this device.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openCalendar(LocalDate date, String returnTo) {
+        calendarReturnScreen = returnTo;
+        selectedCalendarDate = date == null ? LocalDate.now() : date;
+        screen = "calendar";
+        loadCalendarDate(selectedCalendarDate);
+    }
+
+    private void loadCalendarDate(LocalDate date) {
+        selectedCalendarDate = date;
+        calendarLoading = true;
+        render();
+        io.execute(() -> {
+            long now = System.currentTimeMillis();
+            ZoneId zone = ZoneId.systemDefault();
+            RoomCalendarRepository repo = new RoomCalendarRepository(dao);
+            RoomCalendarRepository.DayTimeline timeline = repo.loadDay(date, zone, now);
+            LocalDate weekStart = date.with(java.time.DayOfWeek.MONDAY);
+            Map<LocalDate, MedicationCalendarBuilder.DaySummary> week = repo.loadWeekSummaries(weekStart, zone, now);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!date.equals(selectedCalendarDate)) return;
+                calendarDayTimeline = timeline;
+                calendarWeekSummaries = week;
+                calendarLoading = false;
+                if ("calendar".equals(screen)) render();
+            });
+        });
+    }
+
+    private void pickCalendarDate() {
+        LocalDate initial = selectedCalendarDate == null ? LocalDate.now() : selectedCalendarDate;
+        new DatePickerDialog(this, (picker, year, month, day) -> {
+            loadCalendarDate(LocalDate.of(year, month + 1, day));
+        }, initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth()).show();
+    }
+
+    private void showCalendar() {
+        LocalDate selected = selectedCalendarDate == null ? LocalDate.now() : selectedCalendarDate;
+        LocalDate today = LocalDate.now();
+        String backLabel = "medicines".equals(calendarReturnScreen) ? "‹  Back to medicines"
+                : "insights".equals(calendarReturnScreen) ? "‹  Back to insights"
+                : "‹  Back to home";
+
+        LinearLayout page = beginScreen("DAILY TIMELINE", "Medication calendar", selected.format(DATE));
+        actionButton(page, backLabel, false, () -> { screen = calendarReturnScreen; render(); });
+
+        LinearLayout navCard = whiteCard(page);
+        LinearLayout topControls = horizontal();
+        TextView prevWeekBtn = text("‹ Prev", 14, ui.forestGreen, true);
+        prevWeekBtn.setGravity(Gravity.CENTER);
+        prevWeekBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        prevWeekBtn.setMinHeight(dp(48));
+        prevWeekBtn.setBackground(round(ui.softSage, 14));
+        prevWeekBtn.setFocusable(true);
+        prevWeekBtn.setClickable(true);
+        prevWeekBtn.setContentDescription("Previous week");
+        prevWeekBtn.setOnClickListener(v -> loadCalendarDate(selected.minusWeeks(1)));
+
+        boolean isToday = selected.equals(today);
+        TextView todayBtn = text(isToday ? "Today" : "Jump to today", 14, isToday ? ui.deepForest : ui.surface, true);
+        todayBtn.setGravity(Gravity.CENTER);
+        todayBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        todayBtn.setMinHeight(dp(48));
+        todayBtn.setBackground(round(isToday ? ui.mint : ui.forestGreen, 14));
+        todayBtn.setFocusable(true);
+        todayBtn.setClickable(true);
+        todayBtn.setContentDescription(isToday ? "Selected date is today" : "Jump to today");
+        todayBtn.setOnClickListener(v -> {
+            if (!isToday) loadCalendarDate(today);
+        });
+
+        TextView nextWeekBtn = text("Next ›", 14, ui.forestGreen, true);
+        nextWeekBtn.setGravity(Gravity.CENTER);
+        nextWeekBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        nextWeekBtn.setMinHeight(dp(48));
+        nextWeekBtn.setBackground(round(ui.softSage, 14));
+        nextWeekBtn.setFocusable(true);
+        nextWeekBtn.setClickable(true);
+        nextWeekBtn.setContentDescription("Next week");
+        nextWeekBtn.setOnClickListener(v -> loadCalendarDate(selected.plusWeeks(1)));
+
+        topControls.addView(prevWeekBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, dp(48), 1.3f);
+        tLp.leftMargin = dp(6);
+        tLp.rightMargin = dp(6);
+        topControls.addView(todayBtn, tLp);
+        topControls.addView(nextWeekBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+        add(navCard, topControls, 0, dp(12));
+
+        LocalDate weekStart = selected.with(java.time.DayOfWeek.MONDAY);
+        LinearLayout weekRow = horizontal();
+        for (int i = 0; i < 7; i++) {
+            LocalDate day = weekStart.plusDays(i);
+            boolean isSelected = day.equals(selected);
+            boolean dayIsToday = day.equals(today);
+            MedicationCalendarBuilder.DaySummary daySum = calendarWeekSummaries.get(day);
+
+            LinearLayout cell = vertical();
+            cell.setGravity(Gravity.CENTER);
+            cell.setPadding(dp(2), dp(8), dp(2), dp(8));
+            cell.setMinimumHeight(dp(64));
+            if (isSelected) {
+                cell.setBackground(round(ui.forestGreen, 14));
+            } else if (dayIsToday) {
+                cell.setBackground(ui.roundedBorder(ui.softSage, ui.forestGreen, 1, 14));
+            } else {
+                cell.setBackground(round(ui.cream, 14));
+            }
+
+            TextView dow = text(day.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())),
+                    11, isSelected ? ui.surface : ui.textSecondary, isSelected || dayIsToday);
+            dow.setGravity(Gravity.CENTER);
+            TextView dom = text(String.valueOf(day.getDayOfMonth()),
+                    15, isSelected ? ui.surface : ui.deepForest, true);
+            dom.setGravity(Gravity.CENTER);
+            cell.addView(dow);
+            cell.addView(dom);
+
+            View dot = new View(this);
+            int dotColor = android.graphics.Color.TRANSPARENT;
+            if (daySum != null && daySum.getTotal() > 0) {
+                if (isSelected) dotColor = ui.mint;
+                else if (daySum.getPastUnconfirmed() > 0 || daySum.getMarkedNotTaken() > 0) dotColor = ui.warning;
+                else if (daySum.getTaken() > 0 && daySum.getUpcoming() == 0) dotColor = ui.success;
+                else dotColor = ui.forestGreen;
+            }
+            dot.setBackground(circle(dotColor));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+            dotLp.topMargin = dp(4);
+            cell.addView(dot, dotLp);
+
+            cell.setFocusable(true);
+            cell.setClickable(true);
+            String desc = day.format(DATE) + (dayIsToday ? ", today" : "") + (isSelected ? ", selected" : "")
+                    + (daySum != null && daySum.getTotal() > 0 ? ", " + daySum.getTotal() + " scheduled" : ", no doses");
+            cell.setContentDescription(desc);
+            cell.setOnClickListener(v -> loadCalendarDate(day));
+
+            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i > 0) cellLp.leftMargin = dp(4);
+            weekRow.addView(cell, cellLp);
+        }
+        add(navCard, weekRow, 0, dp(12));
+
+        LinearLayout dayStepRow = horizontal();
+        Button prevDay = baseButton("‹ Previous day", false);
+        prevDay.setOnClickListener(v -> loadCalendarDate(selected.minusDays(1)));
+        Button nextDay = baseButton("Next day ›", false);
+        nextDay.setOnClickListener(v -> loadCalendarDate(selected.plusDays(1)));
+        dayStepRow.addView(prevDay, new LinearLayout.LayoutParams(0, dp(48), 1));
+        LinearLayout.LayoutParams ndLp = new LinearLayout.LayoutParams(0, dp(48), 1);
+        ndLp.leftMargin = dp(8);
+        dayStepRow.addView(nextDay, ndLp);
+        add(navCard, dayStepRow, 0, dp(8));
+        actionButton(navCard, "Choose any date", false, this::pickCalendarDate);
+
+        RoomCalendarRepository.DayTimeline timeline = calendarDayTimeline;
+        if (calendarLoading && (timeline == null || !selected.equals(timeline.date))) {
+            infoCard(page, "Loading schedule", "Reading scheduled doses and recorded outcomes for " + selected.format(DATE) + ".");
+            return;
+        }
+
+        List<CalendarTimelineItem> items = timeline == null ? Collections.emptyList() : timeline.items;
+        MedicationCalendarBuilder.DaySummary sum = timeline == null
+                ? new MedicationCalendarBuilder.DaySummary(0, 0, 0, 0) : timeline.summary;
+
+        LinearLayout summaryCard = whiteCard(page);
+        LinearLayout sumHead = horizontal();
+        String relLabel = selected.equals(today) ? "TODAY"
+                : selected.isBefore(today) ? "PAST DATE" : "UPCOMING DATE";
+        sumHead.addView(text(relLabel, 12, ui.forestGreen, true), new LinearLayout.LayoutParams(0, -2, 1));
+        sumHead.addView(text(sum.getTotal() + (sum.getTotal() == 1 ? " dose" : " doses"), 13, ui.textSecondary, true));
+        add(summaryCard, sumHead, 0, dp(8));
+
+        if (sum.getTotal() == 0) {
+            add(summaryCard, text("No medication doses scheduled for this date.", 15, ui.textPrimary, true), 0, dp(4));
+            String emptyHint = snapshot.medications.isEmpty()
+                    ? "Add a medicine from the Medicines tab to see its daily schedule here."
+                    : (snapshot.activeCount == 0 && snapshot.pausedCount > 0
+                        ? "All active medicines are currently paused, or no schedules applied on this date."
+                        : "No active schedule fell on this date.");
+            add(summaryCard, text(emptyHint, 13, ui.textSecondary, false), 0, dp(4));
+            if (snapshot.medications.isEmpty()) {
+                actionButton(summaryCard, "Add a medicine", true, () -> openForm(null));
+            }
+            return;
+        }
+
+        LinearLayout pills = horizontal();
+        boolean hasPill = false;
+        if (sum.getTaken() > 0) {
+            statusPill(pills, "Taken " + sum.getTaken(), ui.takenSurface, ui.deepForest);
+            hasPill = true;
+        }
+        if (sum.getMarkedNotTaken() > 0) {
+            if (hasPill) pills.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
+            statusPill(pills, "Did not take " + sum.getMarkedNotTaken(), ui.missedSurface, ui.textPrimary);
+            hasPill = true;
+        }
+        if (sum.getPastUnconfirmed() > 0) {
+            if (hasPill) pills.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
+            statusPill(pills, "Not recorded " + sum.getPastUnconfirmed(), ui.neutralSurface, ui.textSecondary);
+            hasPill = true;
+        }
+        if (sum.getUpcoming() > 0) {
+            if (hasPill) pills.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
+            statusPill(pills, "Upcoming " + sum.getUpcoming(), ui.softSage, ui.forestGreen);
+        }
+        add(summaryCard, pills, 0, dp(2));
+
+        List<CalendarTimelineItem> pastOrDue = new ArrayList<>();
+        List<CalendarTimelineItem> upcoming = new ArrayList<>();
+        for (CalendarTimelineItem item : items) {
+            if (item.isUpcoming() && item.getStatus() == DoseStatus.UNCONFIRMED) upcoming.add(item);
+            else pastOrDue.add(item);
+        }
+
+        if (!pastOrDue.isEmpty()) {
+            sectionHeading(page, selected.equals(today) ? "EARLIER / DUE TODAY" : "SCHEDULED DOSES",
+                    pastOrDue.size() + " scheduled");
+            for (CalendarTimelineItem item : pastOrDue) {
+                addCalendarDoseCard(page, item, timeline);
+            }
+        }
+        if (!upcoming.isEmpty()) {
+            sectionHeading(page, "UPCOMING", upcoming.size() + " scheduled");
+            for (CalendarTimelineItem item : upcoming) {
+                addCalendarDoseCard(page, item, timeline);
+            }
+        }
+    }
+
+    private void addCalendarDoseCard(LinearLayout page, CalendarTimelineItem item,
+                                     @Nullable RoomCalendarRepository.DayTimeline timeline) {
+        MedicationEntity med = findMedication(item.getMedicationId());
+        if (med == null) return;
+        boolean upcoming = item.isUpcoming() && item.getStatus() == DoseStatus.UNCONFIRMED;
+        boolean dueNowUnconfirmed = !upcoming && item.getStatus() == DoseStatus.UNCONFIRMED;
+
+        LinearLayout card = whiteCard(page);
+        if (upcoming) {
+            card.setBackground(ui.roundedBorder(ui.surface, ui.divider, 1, 18));
+        } else if (dueNowUnconfirmed) {
+            card.setBackground(ui.roundedBorder(ui.surface, ui.warning, 1, 18));
+        }
+
+        LinearLayout top = horizontal();
+        LinearLayout timeBadge = horizontal();
+        timeBadge.setPadding(dp(10), dp(6), dp(12), dp(6));
+        timeBadge.setBackground(ui.rounded(upcoming ? ui.softSage : (dueNowUnconfirmed ? ui.warningSurface : ui.mint), 14));
+        android.widget.ImageView clockIcon = new android.widget.ImageView(this);
+        clockIcon.setImageResource(R.drawable.ic_clock);
+        clockIcon.setColorFilter(upcoming ? ui.forestGreen : ui.deepForest);
+        timeBadge.addView(clockIcon, new LinearLayout.LayoutParams(dp(14), dp(14)));
+        TextView timeTxt = text(timeAt(item.getScheduledAt().toEpochMilli()).format(TIME), 13,
+                upcoming ? ui.forestGreen : ui.deepForest, true);
+        timeTxt.setPadding(dp(6), 0, 0, 0);
+        timeBadge.addView(timeTxt);
+        top.addView(timeBadge, new LinearLayout.LayoutParams(-2, -2));
+
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        if (upcoming) {
+            statusPill(top, "Upcoming", ui.softSage, ui.forestGreen);
+        } else {
+            String rawStatus = item.getStatus().name();
+            statusPill(top, statusLabel(rawStatus), statusBgColor(rawStatus), statusFgColor(rawStatus));
+        }
+        add(card, top, 0, dp(10));
+
+        add(card, text(med.name, 18, ui.textPrimary, true), 0, dp(2));
+        add(card, text(value(med.dosage) + " · " + value(med.dosageForm), 14, ui.textSecondary, false), 0, dp(6));
+
+        if (item.getRecordedAt() != null) {
+            add(card, text("Recorded at " + timeAt(item.getRecordedAt().toEpochMilli()).format(TIME), 12, ui.textMuted, false), 0, dp(4));
+        } else if (!item.isMaterialized()) {
+            add(card, text("Scheduled ahead · outcome can be recorded on this date", 12, ui.textMuted, false), 0, dp(4));
+        } else if (dueNowUnconfirmed) {
+            add(card, text("Tap to record whether you took this dose", 12, ui.forestGreen, true), 0, dp(4));
+        }
+
+        boolean canOpenRecord = item.isMaterialized() && timeline != null
+                && timeline.entitiesByOccurrenceId.containsKey(item.getOccurrenceId());
+        card.setFocusable(true);
+        card.setClickable(true);
+        String statusText = upcoming ? "Upcoming" : statusLabel(item.getStatus().name());
+        card.setContentDescription(med.name + " at " + timeAt(item.getScheduledAt().toEpochMilli()).format(TIME) + ", " + statusText);
+        card.setOnClickListener(v -> {
+            if (canOpenRecord) {
+                selectedOccurrenceId = item.getOccurrenceId();
+                recordReturnScreen = "calendar";
+                screen = "record";
+                render();
+            } else {
+                selectedMedicationId = med.medicationId;
+                detailsReturnScreen = "calendar";
+                screen = "details";
+                render();
+            }
+        });
     }
 
     private void addComparablePeriodSummary(LinearLayout page, String periodName,
@@ -1723,6 +2278,8 @@ public final class MainActivity extends Activity {
         LinearLayout page = beginScreen(null, "Medicine Details", null);
         String backLabel = "home".equals(detailsReturnScreen) ? "‹  Back to home"
                 : "record".equals(detailsReturnScreen) ? "‹  Back to dose"
+                : "calendar".equals(detailsReturnScreen) ? "‹  Back to calendar"
+                : "insights".equals(detailsReturnScreen) ? "‹  Back to insights"
                 : "‹  Back to medicines";
         actionButton(page, backLabel, false, () -> { screen = detailsReturnScreen; render(); });
         LinearLayout overview = whiteCard(page);
@@ -1930,11 +2487,11 @@ public final class MainActivity extends Activity {
 
     private void showRecordDose() {
         DoseOccurrenceEntity row = findOccurrence(selectedOccurrenceId);
-        if (row == null) { screen = "home"; render(); return; }
+        if (row == null) { screen = recordReturnScreen; render(); return; }
         MedicationEntity med = findMedication(row.medicationId);
-        if (med == null) { screen = "home"; render(); return; }
+        if (med == null) { screen = recordReturnScreen; render(); return; }
         LinearLayout page = beginScreen(null, "Record this dose", null);
-        actionButton(page, "‹  Back", false, () -> { screen = "home"; render(); });
+        actionButton(page, "‹  Back", false, () -> { screen = recordReturnScreen; selectedOccurrenceId = null; render(); });
         LinearLayout dose = whiteCard(page);
         add(dose, text("SCHEDULED OCCURRENCE", 12, ui.forestGreen, true), 0, dp(8));
         add(dose, text(med.name, 24, ui.deepForest, true), 0, dp(6));
@@ -1948,7 +2505,7 @@ public final class MainActivity extends Activity {
         if (DoseStatus.UNCONFIRMED.name().equals(row.status) && row.scheduledAtEpochMs <= System.currentTimeMillis()) {
             actionButton(page, "I took it", true, () -> recordOutcome(row, DoseStatus.TAKEN));
             actionButton(page, "I did not take it", false, () -> recordOutcome(row, DoseStatus.MARKED_NOT_TAKEN));
-            actionButton(page, "Keep not recorded", false, () -> { screen = "home"; render(); });
+            actionButton(page, "Keep not recorded", false, () -> { screen = recordReturnScreen; selectedOccurrenceId = null; render(); });
         } else if (DoseStatus.UNCONFIRMED.name().equals(row.status)) {
             infoCard(page, "Scheduled for later", "You can record what happened after the scheduled time. No outcome has been recorded yet.");
             actionButton(page, "View medicine details", false, () -> {
@@ -1957,7 +2514,8 @@ public final class MainActivity extends Activity {
                 screen = "details";
                 render();
             });
-            actionButton(page, "Back to home", true, () -> { screen = "home"; render(); });
+            actionButton(page, "calendar".equals(recordReturnScreen) ? "Back to calendar" : "Back to home",
+                    true, () -> { screen = recordReturnScreen; selectedOccurrenceId = null; render(); });
         } else {
             infoCard(page, "Outcome recorded", "This is your report, not verified ingestion. You can change the recorded outcome if you made a mistake.");
             actionButton(page, "Change outcome", false, this::showChangeOutcome);
@@ -1967,7 +2525,7 @@ public final class MainActivity extends Activity {
                 screen = "details";
                 render();
             });
-            actionButton(page, "Done", true, () -> { screen = "home"; render(); });
+            actionButton(page, "Done", true, () -> { screen = recordReturnScreen; selectedOccurrenceId = null; render(); });
         }
         infoCard(page, "Not ready to record?", "Not recorded means no outcome has been entered. It does not mean you did not take the dose. You can return to this dose later.");
     }
@@ -2448,8 +3006,14 @@ public final class MainActivity extends Activity {
                     long now = System.currentTimeMillis();
                     io.execute(() -> {
                         LocalDate tomorrow = LocalDate.now().plusDays(1);
-                        if (!med.paused) dao.pauseMedication(med.medicationId, now, LocalDate.now().toEpochDay());
-                        else {
+                        if (!med.paused) {
+                            for (DoseOccurrenceEntity existingOcc : dao.occurrencesForMedication(med.medicationId)) {
+                                if ("UNCONFIRMED".equals(existingOcc.status) && existingOcc.scheduledAtEpochMs >= now) {
+                                    ReminderScheduler.cancel(getApplicationContext(), existingOcc.occurrenceId);
+                                }
+                            }
+                            dao.pauseMedication(med.medicationId, now, LocalDate.now().toEpochDay());
+                        } else {
                             LocalDate pausedDay = med.pausedAtEpochMs == null ? LocalDate.now() : Instant.ofEpochMilli(med.pausedAtEpochMs).atZone(ZoneId.systemDefault()).toLocalDate();
                             List<MedicationScheduleEntity> rows = dao.schedulesEndingOn(med.medicationId, pausedDay.toEpochDay());
                             List<MedicationScheduleEntity> replacements = createRestoredSchedules(med, rows, tomorrow);
@@ -2465,6 +3029,12 @@ public final class MainActivity extends Activity {
                 "Remove this medicine from your active MEDORA schedule and turn off future reminders. Your past dose records will be kept. This is not advice to stop treatment.",
                 "Archive in MEDORA", "Cancel", () -> io.execute(() -> {
                     long now = System.currentTimeMillis();
+                    for (DoseOccurrenceEntity existingOcc : dao.occurrencesForMedication(med.medicationId)) {
+                        if ("UNCONFIRMED".equals(existingOcc.status) && existingOcc.scheduledAtEpochMs >= now) {
+                            ReminderScheduler.cancel(getApplicationContext(), existingOcc.occurrenceId);
+                        }
+                    }
+                    RefillReminderScheduler.cancel(getApplicationContext(), med.medicationId);
                     dao.archiveMedication(med.medicationId, now, LocalDate.now().toEpochDay());
                     runOnUiThread(() -> { screen = "medicines"; refreshData(); });
                 }), null);
@@ -2532,7 +3102,7 @@ public final class MainActivity extends Activity {
     private void confirmation(DoseStatus status) {
         String title = status == DoseStatus.TAKEN ? "Recorded: Taken" : "Recorded: Did not take";
         showDesignDialog(title, "This is your report, not verified ingestion. You can return to your schedule now.",
-                "Done", "Change outcome", () -> { screen = "home"; render(); }, this::showChangeOutcome);
+                "Done", "Change outcome", () -> { screen = recordReturnScreen; selectedOccurrenceId = null; render(); }, this::showChangeOutcome);
     }
 
     private void showChangeOutcome() {
@@ -2547,7 +3117,7 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             dao.changeRecordedOutcome(row.occurrenceId, updated.name(), System.currentTimeMillis());
             ReminderScheduler.cancel(getApplicationContext(), row.occurrenceId);
-            runOnUiThread(() -> { screen = "home"; refreshData(); });
+            runOnUiThread(() -> { screen = recordReturnScreen; selectedOccurrenceId = null; refreshData(); });
         });
     }
 
@@ -2610,7 +3180,7 @@ public final class MainActivity extends Activity {
                 add(dueBanner, text(med.name + " (" + value(med.dosage) + ") has reached its scheduled time.", 13, ui.textSecondary, false), 0, 0);
                 add(card, dueBanner, 0, dp(12));
             }
-            actionButton(card, due ? "Record outcome" : "View dose details", true, () -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
+            actionButton(card, due ? "Record outcome" : "View dose details", true, () -> { selectedOccurrenceId = row.occurrenceId; recordReturnScreen = "home"; screen = "record"; render(); });
             if (due && med.remindersEnabled) {
                 actionButton(card, "Remind me in 10 minutes", false, () -> snooze(row));
             }
@@ -2618,7 +3188,7 @@ public final class MainActivity extends Activity {
             textAction(linkRow, "View medicine details", () -> { selectedMedicationId = med.medicationId; detailsReturnScreen = "home"; screen = "details"; render(); });
             card.addView(linkRow, matchWrap());
         } else {
-            card.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
+            card.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; recordReturnScreen = "home"; screen = "record"; render(); });
         }
     }
 
@@ -2654,7 +3224,7 @@ public final class MainActivity extends Activity {
         item.setFocusable(true);
         item.setClickable(true);
         item.setContentDescription(med.name + " at " + timeAt(row.scheduledAtEpochMs).format(TIME) + ", " + statusLabel(row.status));
-        item.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; screen = "record"; render(); });
+        item.setOnClickListener(v -> { selectedOccurrenceId = row.occurrenceId; recordReturnScreen = "home"; screen = "record"; render(); });
         add(parent, item, 0, dp(2));
     }
 
@@ -2945,6 +3515,10 @@ public final class MainActivity extends Activity {
         if (snapshot.nextScheduledOccurrence != null && snapshot.nextScheduledOccurrence.occurrenceId.equals(id)) {
             return snapshot.nextScheduledOccurrence;
         }
+        if (calendarDayTimeline != null) {
+            DoseOccurrenceEntity calEntity = calendarDayTimeline.entitiesByOccurrenceId.get(id);
+            if (calEntity != null) return calEntity;
+        }
         for (DoseOccurrenceEntity d : snapshot.todayOccurrences) if (d.occurrenceId.equals(id)) return d;
         for (DoseOccurrenceEntity d : snapshot.upcomingOccurrences) if (d.occurrenceId.equals(id)) return d;
         for (List<DoseOccurrenceEntity> list : snapshot.history.values()) for (DoseOccurrenceEntity d : list) if (d.occurrenceId.equals(id)) return d;
@@ -2959,10 +3533,13 @@ public final class MainActivity extends Activity {
         List<DoseOccurrenceEntity> upcomingOccurrences = new ArrayList<>();
         DoseOccurrenceEntity nextScheduledOccurrence;
         List<DaySummary> days = new ArrayList<>();
+        List<DaySummary> monthDays = new ArrayList<>();
         Map<String,List<MedicationScheduleEntity>> schedules = new HashMap<>();
         Map<String,List<DoseOccurrenceEntity>> history = new HashMap<>();
         Map<String,Integer> stockRemaining = new HashMap<>();
         Map<String,RoomStockRepository.StockSummary> stockSummaries = new HashMap<>();
+        List<MedicationAdherenceBreakdown> weekBreakdowns = new ArrayList<>();
+        List<MedicationAdherenceBreakdown> monthBreakdowns = new ArrayList<>();
         AdherenceSummary weekSummary = emptySummary();
         AdherenceSummary previousWeekSummary = emptySummary();
         AdherenceSummary monthSummary = emptySummary();

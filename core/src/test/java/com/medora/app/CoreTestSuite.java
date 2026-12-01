@@ -2,13 +2,18 @@ package com.medora.app;
 
 import com.medora.app.data.InMemoryDoseOutcomeRepository;
 import com.medora.app.domain.AdherenceCalculator;
+import com.medora.app.domain.AdherenceReportBuilder;
+import com.medora.app.domain.AdherenceReportInsight;
 import com.medora.app.domain.AdherenceSummary;
 import com.medora.app.domain.AuthInputValidator;
 import com.medora.app.domain.AuthLaunchRouter;
+import com.medora.app.domain.CalendarTimelineItem;
 import com.medora.app.domain.DoseOccurrence;
 import com.medora.app.domain.DoseStatus;
 import com.medora.app.domain.DoseOutcomeMergePolicy;
 import com.medora.app.domain.DailyMedicationSchedule;
+import com.medora.app.domain.MedicationAdherenceBreakdown;
+import com.medora.app.domain.MedicationCalendarBuilder;
 import com.medora.app.domain.MedicationScheduleEngine;
 import com.medora.app.domain.ReminderState;
 import com.medora.app.domain.ReminderStatusMessage;
@@ -48,7 +53,9 @@ public final class CoreTestSuite {
         run("auth input validator validates sign-in, registration, and reset inputs", CoreTestSuite::authValidation);
         run("auth launch router blocks unauthenticated dashboard entry", CoreTestSuite::authRouting);
         run("refill prediction calculates run-out, lead-time, end-date coverage, and edge cases", CoreTestSuite::refillPredictions);
-        System.out.println("Core tests passed: " + passed + "/18");
+        run("medication calendar deduplicates, orders, distinguishes upcoming, and handles empty dates", CoreTestSuite::medicationCalendar);
+        run("adherence report builds per-medication breakdowns and conservative insights", CoreTestSuite::adherenceReport);
+        System.out.println("Core tests passed: " + passed + "/20");
     }
 
     private static void run(String name, Runnable test) {
@@ -303,5 +310,119 @@ public final class CoreTestSuite {
         check(withPace.getObservedDailyUnits() != null && Math.abs(withPace.getObservedDailyUnits() - 1.4) < 0.01,
                 "observed daily units should reflect 70% taking rate * 2 units");
         eq(14, withPace.getObservedDaysRemaining());
+    }
+
+    private static void medicationCalendar() {
+        java.time.ZoneId utc = java.time.ZoneId.of("UTC");
+        LocalDate today = LocalDate.of(2026, 12, 1);
+        Instant midDayNow = Instant.parse("2026-12-01T12:00:00Z");
+
+        DailyMedicationSchedule morning = new DailyMedicationSchedule(
+                "sched-am", "med-a", java.time.LocalTime.of(8, 0), LocalDate.of(2026, 11, 20), null);
+        DailyMedicationSchedule afternoon = new DailyMedicationSchedule(
+                "sched-pm", "med-a", java.time.LocalTime.of(14, 0), LocalDate.of(2026, 11, 20), null);
+        DailyMedicationSchedule eveningEnded = new DailyMedicationSchedule(
+                "sched-eve", "med-b", java.time.LocalTime.of(20, 0), LocalDate.of(2026, 11, 20), LocalDate.of(2026, 12, 5));
+
+        var genMorning = MedicationScheduleEngine.generate(morning, today, today, utc).get(0);
+        var genAfternoon = MedicationScheduleEngine.generate(afternoon, today, today, utc).get(0);
+
+        List<DoseOccurrence> existingToday = List.of(
+                // Materialized morning dose already marked TAKEN (must not be duplicated by morning schedule)
+                new DoseOccurrence(genMorning.getOccurrenceId(), "med-a", genMorning.getScheduledAt(),
+                        Instant.parse("2026-12-01T08:05:00Z"), DoseStatus.TAKEN),
+                // Past unconfirmed dose from another schedule
+                new DoseOccurrence("past-unconfirmed", "med-b", Instant.parse("2026-12-01T10:00:00Z"),
+                        null, DoseStatus.UNCONFIRMED),
+                // Materialized upcoming afternoon dose
+                new DoseOccurrence(genAfternoon.getOccurrenceId(), "med-a", genAfternoon.getScheduledAt(),
+                        null, DoseStatus.UNCONFIRMED),
+                // Different day occurrence must be filtered out
+                new DoseOccurrence("other-day", "med-a", Instant.parse("2026-12-02T08:00:00Z"),
+                        null, DoseStatus.UNCONFIRMED)
+        );
+
+        List<CalendarTimelineItem> todayTimeline = MedicationCalendarBuilder.buildForDate(
+                today, utc, midDayNow, existingToday, List.of(morning, afternoon, eveningEnded));
+        // Expect 4 items: 08:00 TAKEN (med-a), 10:00 UNCONFIRMED past (med-b), 14:00 upcoming materialized (med-a), 20:00 upcoming projected (med-b)
+        eq(4, todayTimeline.size());
+        eq(DoseStatus.TAKEN, todayTimeline.get(0).getStatus());
+        check(!todayTimeline.get(0).isUpcoming(), "morning dose should be past");
+        eq(DoseStatus.UNCONFIRMED, todayTimeline.get(1).getStatus());
+        check(!todayTimeline.get(1).isUpcoming(), "10:00 dose should be past unconfirmed");
+        check(todayTimeline.get(2).isUpcoming() && todayTimeline.get(2).isMaterialized(), "14:00 dose should be upcoming materialized");
+        check(todayTimeline.get(3).isUpcoming() && !todayTimeline.get(3).isMaterialized(), "20:00 dose should be upcoming projected");
+
+        MedicationCalendarBuilder.DaySummary todaySummary = MedicationCalendarBuilder.summarize(todayTimeline);
+        eq(1, todaySummary.getTaken());
+        eq(0, todaySummary.getMarkedNotTaken());
+        eq(1, todaySummary.getPastUnconfirmed());
+        eq(2, todaySummary.getUpcoming());
+        eq(4, todaySummary.getTotal());
+
+        // Future date after eveningEnded's effectiveThrough (Dec 10) excludes eveningEnded, includes morning & afternoon
+        List<CalendarTimelineItem> dec10 = MedicationCalendarBuilder.buildForDate(
+                LocalDate.of(2026, 12, 10), utc, midDayNow, List.of(), List.of(morning, afternoon, eveningEnded));
+        eq(2, dec10.size());
+        check(dec10.get(0).isUpcoming() && dec10.get(1).isUpcoming(), "future date items must be upcoming");
+
+        // Date before effectiveFrom (Nov 15) returns empty
+        List<CalendarTimelineItem> emptyDay = MedicationCalendarBuilder.buildForDate(
+                LocalDate.of(2026, 11, 15), utc, midDayNow, List.of(), List.of(morning, afternoon, eveningEnded));
+        eq(0, emptyDay.size());
+        eq(0, MedicationCalendarBuilder.summarize(emptyDay).getTotal());
+    }
+
+    private static void adherenceReport() {
+        var descriptors = java.util.Map.of(
+                "med-1", new AdherenceReportBuilder.MedicationDescriptor("med-1", "Aspirin", "75 mg", "Tablet"),
+                "med-2", new AdherenceReportBuilder.MedicationDescriptor("med-2", "Metformin", "500 mg", "Tablet"),
+                "med-3", new AdherenceReportBuilder.MedicationDescriptor("med-3", "Vitamin D", "1000 IU", "Capsule")
+        );
+
+        List<DoseOccurrence> occurrences = List.of(
+                // med-1: 3 Taken, 0 Not Taken -> 100%
+                new DoseOccurrence("a1", "med-1", Instant.parse("2026-11-20T08:00:00Z"), Instant.parse("2026-11-20T08:05:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("a2", "med-1", Instant.parse("2026-11-21T08:00:00Z"), Instant.parse("2026-11-21T08:05:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("a3", "med-1", Instant.parse("2026-11-22T08:00:00Z"), Instant.parse("2026-11-22T08:05:00Z"), DoseStatus.TAKEN),
+                // med-2: 2 Taken, 2 Not Taken, 1 Unconfirmed -> 50% adherence, 80% coverage
+                new DoseOccurrence("m1", "med-2", Instant.parse("2026-11-20T09:00:00Z"), Instant.parse("2026-11-20T09:05:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("m2", "med-2", Instant.parse("2026-11-21T09:00:00Z"), Instant.parse("2026-11-21T09:05:00Z"), DoseStatus.TAKEN),
+                new DoseOccurrence("m3", "med-2", Instant.parse("2026-11-22T09:00:00Z"), Instant.parse("2026-11-22T09:05:00Z"), DoseStatus.MARKED_NOT_TAKEN),
+                new DoseOccurrence("m4", "med-2", Instant.parse("2026-11-23T09:00:00Z"), Instant.parse("2026-11-23T09:05:00Z"), DoseStatus.MARKED_NOT_TAKEN),
+                new DoseOccurrence("m5", "med-2", Instant.parse("2026-11-24T09:00:00Z"), null, DoseStatus.UNCONFIRMED),
+                // med-3: 2 Unconfirmed -> no adherence percentage
+                new DoseOccurrence("v1", "med-3", Instant.parse("2026-11-20T10:00:00Z"), null, DoseStatus.UNCONFIRMED),
+                new DoseOccurrence("v2", "med-3", Instant.parse("2026-11-21T10:00:00Z"), null, DoseStatus.UNCONFIRMED)
+        );
+
+        List<MedicationAdherenceBreakdown> breakdowns = AdherenceReportBuilder.buildMedicationBreakdowns(
+                occurrences, descriptors, START, END, NOW);
+        eq(3, breakdowns.size());
+        // Sorted lowest recorded adherence first, then unrecorded at the end
+        eq("med-2", breakdowns.get(0).getMedicationId());
+        eq(50.0, breakdowns.get(0).getSummary().reportedTakingRatePercent().getAsDouble());
+        eq(80.0, breakdowns.get(0).getSummary().recordingCoveragePercent().getAsDouble());
+        eq("med-1", breakdowns.get(1).getMedicationId());
+        eq(100.0, breakdowns.get(1).getSummary().reportedTakingRatePercent().getAsDouble());
+        eq("med-3", breakdowns.get(2).getMedicationId());
+        check(!breakdowns.get(2).getSummary().reportedTakingRatePercent().isPresent(), "unrecorded med must not have adherence %");
+
+        // Insufficient recorded doses (< 3) produces only neutral prompt, no fabricated comparison
+        List<AdherenceReportInsight> insufficient = AdherenceReportBuilder.generateInsights(
+                new AdherenceSummary(1, 0, 4, 5), new AdherenceSummary(4, 1, 0, 5), 7, breakdowns);
+        eq(1, insufficient.size());
+        eq("More recorded doses needed", insufficient.get(0).getTitle());
+
+        // Sufficient data + comparable previous period + lower-adherence med insight
+        AdherenceSummary curr = AdherenceCalculator.summarize(occurrences, START, END, NOW); // 5 taken, 2 not taken, 3 unconfirmed, 10 due
+        AdherenceSummary prev = new AdherenceSummary(3, 4, 3, 10); // same 10 due, 42.9% -> 71.4%
+        List<AdherenceReportInsight> insights = AdherenceReportBuilder.generateInsights(curr, prev, 7, breakdowns);
+        check(insights.stream().anyMatch(i -> i.getTitle().contains("improved")), "should note adherence improvement");
+        check(insights.stream().anyMatch(i -> i.getTitle().contains("Metformin")), "should note lower adherence med");
+
+        // Empty period returns empty breakdowns and empty insights
+        eq(0, AdherenceReportBuilder.buildMedicationBreakdowns(List.of(), descriptors, START, END, NOW).size());
+        eq(0, AdherenceReportBuilder.generateInsights(new AdherenceSummary(0, 0, 0, 0), null, 7, List.of()).size());
     }
 }

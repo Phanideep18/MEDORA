@@ -214,6 +214,22 @@ public abstract class MedicationDao {
     @Query("UPDATE dose_occurrences SET status = :status, recordedAtEpochMs = :recordedAt WHERE occurrenceId = :occurrenceId AND status IN ('TAKEN', 'MARKED_NOT_TAKEN') AND :status IN ('TAKEN', 'MARKED_NOT_TAKEN')")
     public abstract int changeRecordedOutcome(String occurrenceId, String status, long recordedAt);
 
+    @Query("SELECT d.* FROM dose_occurrences AS d " +
+            "INNER JOIN medication_schedules AS s ON s.scheduleId = d.scheduleId " +
+            "INNER JOIN medications AS m ON m.medicationId = d.medicationId " +
+            "WHERE d.scheduledAtEpochMs >= :startInclusive AND d.scheduledAtEpochMs < :endExclusive " +
+            "AND d.scheduledLocalDateEpochDay >= s.effectiveFromEpochDay " +
+            "AND (s.effectiveThroughEpochDay IS NULL OR d.scheduledLocalDateEpochDay <= s.effectiveThroughEpochDay) " +
+            "AND (m.endDateEpochDay IS NULL OR d.scheduledLocalDateEpochDay <= m.endDateEpochDay) " +
+            "AND (" +
+            "  (d.scheduledAtEpochMs <= :now " +
+            "    AND (m.archived = 0 OR (m.archivedAtEpochMs IS NOT NULL AND m.archivedAtEpochMs > d.scheduledAtEpochMs)) " +
+            "    AND (m.paused = 0 OR (m.pausedAtEpochMs IS NOT NULL AND m.pausedAtEpochMs >= d.scheduledAtEpochMs))) " +
+            "  OR (d.scheduledAtEpochMs > :now AND m.archived = 0 AND m.paused = 0)" +
+            ") " +
+            "ORDER BY d.scheduledAtEpochMs")
+    public abstract List<DoseOccurrenceEntity> calendarOccurrences(long startInclusive, long endExclusive, long now);
+
     @Query("SELECT d.* FROM dose_occurrences AS d INNER JOIN medication_schedules AS s ON s.scheduleId = d.scheduleId INNER JOIN medications AS m ON m.medicationId = d.medicationId WHERE d.scheduledAtEpochMs >= :startInclusive AND d.scheduledAtEpochMs < :endExclusive AND d.scheduledLocalDateEpochDay >= s.effectiveFromEpochDay AND (s.effectiveThroughEpochDay IS NULL OR d.scheduledLocalDateEpochDay <= s.effectiveThroughEpochDay) AND (m.endDateEpochDay IS NULL OR d.scheduledLocalDateEpochDay <= m.endDateEpochDay) AND m.archived = 0 AND m.paused = 0 ORDER BY d.scheduledAtEpochMs")
     public abstract List<DoseOccurrenceEntity> plannedOccurrences(long startInclusive, long endExclusive);
 
