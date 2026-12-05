@@ -8,6 +8,9 @@ import android.net.Uri;
 
 import com.medora.app.data.room.DoseOccurrenceEntity;
 import com.medora.app.data.room.MedicationEntity;
+import com.medora.app.domain.AdherenceReportInsight;
+import com.medora.app.domain.AdherenceSummary;
+import com.medora.app.domain.MedicationAdherenceBreakdown;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -69,6 +72,120 @@ public final class DoseHistoryPdfExporter {
         } finally {
             document.close();
         }
+    }
+
+    public static void exportAdherenceReport(
+            Context context,
+            Uri destination,
+            String periodLabel,
+            String dateRangeLabel,
+            AdherenceSummary summary,
+            List<MedicationAdherenceBreakdown> breakdowns,
+            List<AdherenceReportInsight> insights) throws IOException {
+        PdfDocument document = new PdfDocument();
+        try (OutputStream output = context.getContentResolver().openOutputStream(destination, "w")) {
+            if (output == null) throw new IOException("Unable to open the selected file");
+            PageState page = startReportPage(document, 1, periodLabel, dateRangeLabel);
+
+            drawWrapped(page.canvas, boldPaint(), "Summary (" + periodLabel + ")", LEFT, page.y, RIGHT - LEFT, 20);
+            page.y += 22;
+            String adhText = summary.reportedTakingRatePercent().isPresent()
+                    ? String.format(Locale.getDefault(), "%.1f%%", summary.reportedTakingRatePercent().getAsDouble())
+                    : "No outcomes recorded yet";
+            String covText = summary.recordingCoveragePercent().isPresent()
+                    ? String.format(Locale.getDefault(), "%.1f%%", summary.recordingCoveragePercent().getAsDouble())
+                    : "Not available";
+            drawWrapped(page.canvas, bodyPaint(),
+                    "Eligible doses: " + summary.getEligibleDue()
+                            + "  |  Taken: " + summary.getTaken()
+                            + "  |  Did not take: " + summary.getMarkedNotTaken()
+                            + "  |  Not recorded: " + summary.getUnconfirmed(),
+                    LEFT, page.y, RIGHT - LEFT, 18);
+            page.y += 26;
+            drawWrapped(page.canvas, boldPaint(),
+                    "Recorded Adherence: " + adhText + "  |  Recording Coverage: " + covText,
+                    LEFT, page.y, RIGHT - LEFT, 18);
+            page.y += 28;
+            page.canvas.drawLine(LEFT, page.y, RIGHT, page.y, linePaint());
+            page.y += 22;
+
+            drawWrapped(page.canvas, boldPaint(), "Medication-wise breakdown", LEFT, page.y, RIGHT - LEFT, 20);
+            page.y += 24;
+            if (breakdowns == null || breakdowns.isEmpty()) {
+                drawWrapped(page.canvas, bodyPaint(), "No eligible scheduled doses in this period.", LEFT, page.y, RIGHT - LEFT, 18);
+                page.y += 24;
+            } else {
+                for (MedicationAdherenceBreakdown item : breakdowns) {
+                    if (page.y > BOTTOM - 70) {
+                        document.finishPage(page.page);
+                        page = startReportPage(document, page.number + 1, periodLabel, dateRangeLabel);
+                    }
+                    AdherenceSummary ms = item.getSummary();
+                    String medAdh = ms.reportedTakingRatePercent().isPresent()
+                            ? String.format(Locale.getDefault(), "%.0f%%", ms.reportedTakingRatePercent().getAsDouble())
+                            : "—";
+                    String medCov = ms.recordingCoveragePercent().isPresent()
+                            ? String.format(Locale.getDefault(), "%.0f%%", ms.recordingCoveragePercent().getAsDouble())
+                            : "—";
+                    String title = item.getMedicationName()
+                            + (item.getDosage() != null && !item.getDosage().trim().isEmpty() ? " (" + item.getDosage() + ")" : "");
+                    drawWrapped(page.canvas, boldPaint(), title, LEFT, page.y, RIGHT - LEFT, 18);
+                    page.y += 20;
+                    drawWrapped(page.canvas, bodyPaint(),
+                            "Eligible: " + ms.getEligibleDue()
+                                    + "  |  Taken: " + ms.getTaken()
+                                    + "  |  Not taken: " + ms.getMarkedNotTaken()
+                                    + "  |  Not recorded: " + ms.getUnconfirmed()
+                                    + "  |  Adherence: " + medAdh + "  |  Coverage: " + medCov,
+                            LEFT, page.y, RIGHT - LEFT, 18);
+                    page.y += 30;
+                }
+            }
+
+            if (insights != null && !insights.isEmpty()) {
+                if (page.y > BOTTOM - 90) {
+                    document.finishPage(page.page);
+                    page = startReportPage(document, page.number + 1, periodLabel, dateRangeLabel);
+                }
+                page.canvas.drawLine(LEFT, page.y, RIGHT, page.y, linePaint());
+                page.y += 22;
+                drawWrapped(page.canvas, boldPaint(), "Period observations", LEFT, page.y, RIGHT - LEFT, 20);
+                page.y += 22;
+                for (AdherenceReportInsight insight : insights) {
+                    if (page.y > BOTTOM - 60) {
+                        document.finishPage(page.page);
+                        page = startReportPage(document, page.number + 1, periodLabel, dateRangeLabel);
+                    }
+                    drawWrapped(page.canvas, boldPaint(), insight.getTitle(), LEFT, page.y, RIGHT - LEFT, 18);
+                    page.y += 18;
+                    drawWrapped(page.canvas, bodyPaint(), insight.getDetail(), LEFT, page.y, RIGHT - LEFT, 18);
+                    page.y += 32;
+                }
+            }
+
+            document.finishPage(page.page);
+            document.writeTo(output);
+        } finally {
+            document.close();
+        }
+    }
+
+    private static PageState startReportPage(PdfDocument document, int pageNumber, String periodLabel, String dateRangeLabel) {
+        PdfDocument.Page page = document.startPage(new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create());
+        Canvas canvas = page.getCanvas();
+        int y = 58;
+        drawWrapped(canvas, titlePaint(), "MEDORA adherence report", LEFT, y, RIGHT - LEFT, 30);
+        y += 38;
+        drawWrapped(canvas, boldPaint(), periodLabel + " · " + dateRangeLabel, LEFT, y, RIGHT - LEFT, 20);
+        y += 24;
+        drawWrapped(canvas, notePaint(),
+                "Recording Coverage = (Taken + Not Taken) / Eligible Doses x 100. Recorded Adherence = Taken / (Taken + Not Taken) x 100. Unrecorded doses are never counted as missed or taken.",
+                LEFT, y, RIGHT - LEFT, 16);
+        y += 52;
+        canvas.drawLine(LEFT, y, RIGHT, y, linePaint());
+        y += 22;
+        drawWrapped(canvas, notePaint(), "Created " + Instant.now().atZone(ZONE).format(DATE_TIME), LEFT, PAGE_HEIGHT - 32, RIGHT - LEFT, 14);
+        return new PageState(page, pageNumber, y);
     }
 
     private static PageState startPage(PdfDocument document, int pageNumber, MedicationEntity medication) {

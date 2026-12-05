@@ -1,15 +1,55 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="medora_deep_teal">#123B38</color>
-    <color name="medora_teal">#2E6F64</color>
-    <color name="medora_sage">#DCECE3</color>
-    <color name="medora_canvas">#F7F8F3</color>
-    <color name="medora_amber">#E6B767</color>
-    <color name="medora_success">#418064</color>
-    <color name="medora_alert">#B65C54</color>
-    <color name="medora_ink">#213936</color>
-    <color name="medora_muted">#63736F</color>
-    <color name="medora_white">#FFFFFF</color>
-    <color name="medora_line">#E5E9E3</color>
-    <color name="medora_lilac">#EEE9F6</color>
+    <!-- Primary brand tokens -->
+    <color name="medora_forest_green">#245C4A</color>
+    <color name="medora_deep_forest">#174638</color>
+    <color name="medora_sage_accent">#9BBEAA</color>
+    <color name="medora_soft_sage">#E8F1EB</color>
+    <color name="medora_mint">#DCEFE5</color>
+    <color name="medora_fresh_mint">#B9E5DB</color>
+
+    <!-- Surfaces & Canvas -->
+    <color name="medora_cream">#F8F7F2</color>
+    <color name="medora_surface">#FFFFFF</color>
+    <color name="medora_surface_subtle">#F2F5F2</color>
+
+    <!-- Typography -->
+    <color name="medora_text_primary">#23352D</color>
+    <color name="medora_text_secondary">#77847D</color>
+    <color name="medora_text_muted">#9AA59F</color>
+
+    <!-- Semantic -->
+    <color name="medora_success">#5C9876</color>
+    <color name="medora_warning">#E4B66D</color>
+    <color name="medora_error">#D98278</color>
+    <color name="medora_neutral">#929B97</color>
+
+    <!-- Soft semantic tints & dividers -->
+    <color name="medora_taken_surface">#DCEFE5</color>
+    <color name="medora_missed_surface">#FBF0EE</color>
+    <color name="medora_warning_surface">#FDF6E8</color>
+    <color name="medora_neutral_surface">#EEF1EF</color>
+    <color name="medora_divider">#E6EAE6</color>
+    <color name="medora_nav_border">#EAECE8</color>
+
+    <!-- Legacy/shared aliases mapped to the unified palette -->
+    <color name="medora_deep_teal">@color/medora_deep_forest</color>
+    <color name="medora_teal">@color/medora_forest_green</color>
+    <color name="medora_sage">@color/medora_soft_sage</color>
+    <color name="medora_canvas">@color/medora_cream</color>
+    <color name="medora_amber">@color/medora_warning</color>
+    <color name="medora_alert">@color/medora_error</color>
+    <color name="medora_ink">@color/medora_text_primary</color>
+    <color name="medora_muted">@color/medora_text_secondary</color>
+    <color name="medora_white">@color/medora_surface</color>
+    <color name="medora_line">@color/medora_divider</color>
+    <color name="medora_lilac">@color/medora_neutral_surface</color>
+    <color name="medora_deep_teal_dark">@color/medora_deep_forest</color>
+    <color name="medora_teal_mid">@color/medora_forest_green</color>
+    <color name="medora_info_bg">@color/medora_soft_sage</color>
+    <color name="medora_error_bg">@color/medora_missed_surface</color>
+    <color name="medora_error_border">#ECC2BD</color>
+    <color name="medora_segmented_track">@color/medora_soft_sage</color>
+    <color name="medora_halo_soft">#66DCEFE5</color>
+    <color name="medora_badge_tint">@color/medora_mint</color>
 </resources>

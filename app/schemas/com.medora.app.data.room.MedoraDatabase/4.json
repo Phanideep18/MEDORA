@@ -1,0 +1,404 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 4,
+    "identityHash": "a076e39cb24d2364d23aafb5a528dd50",
+    "entities": [
+      {
+        "tableName": "medications",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`medicationId` TEXT NOT NULL, `name` TEXT NOT NULL, `dosage` TEXT, `dosageForm` TEXT NOT NULL, `archived` INTEGER NOT NULL, `archivedAtEpochMs` INTEGER, `paused` INTEGER NOT NULL, `pausedAtEpochMs` INTEGER, `remindersEnabled` INTEGER NOT NULL, `stockCount` INTEGER, `lowStockThreshold` INTEGER, `stockUnitsPerDose` INTEGER, `stockBaselineAtEpochMs` INTEGER, `stockUnitLabel` TEXT, `prescriptionImageUri` TEXT, `refillReminderAtEpochMs` INTEGER, `refillLeadDays` INTEGER, `lastRefillQuantity` INTEGER, `lastRefilledAtEpochMs` INTEGER, `endDateEpochDay` INTEGER, `createdAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`medicationId`))",
+        "fields": [
+          {
+            "fieldPath": "medicationId",
+            "columnName": "medicationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dosage",
+            "columnName": "dosage",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "dosageForm",
+            "columnName": "dosageForm",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "archived",
+            "columnName": "archived",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "archivedAtEpochMs",
+            "columnName": "archivedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "paused",
+            "columnName": "paused",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pausedAtEpochMs",
+            "columnName": "pausedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "remindersEnabled",
+            "columnName": "remindersEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stockCount",
+            "columnName": "stockCount",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lowStockThreshold",
+            "columnName": "lowStockThreshold",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "stockUnitsPerDose",
+            "columnName": "stockUnitsPerDose",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "stockBaselineAtEpochMs",
+            "columnName": "stockBaselineAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "stockUnitLabel",
+            "columnName": "stockUnitLabel",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "prescriptionImageUri",
+            "columnName": "prescriptionImageUri",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "refillReminderAtEpochMs",
+            "columnName": "refillReminderAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "refillLeadDays",
+            "columnName": "refillLeadDays",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastRefillQuantity",
+            "columnName": "lastRefillQuantity",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastRefilledAtEpochMs",
+            "columnName": "lastRefilledAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "endDateEpochDay",
+            "columnName": "endDateEpochDay",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMs",
+            "columnName": "updatedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "medicationId"
+          ]
+        }
+      },
+      {
+        "tableName": "medication_schedules",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`scheduleId` TEXT NOT NULL, `medicationId` TEXT NOT NULL, `localTime` TEXT NOT NULL, `active` INTEGER NOT NULL, `effectiveFromEpochDay` INTEGER NOT NULL, `effectiveThroughEpochDay` INTEGER, PRIMARY KEY(`scheduleId`), FOREIGN KEY(`medicationId`) REFERENCES `medications`(`medicationId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "scheduleId",
+            "columnName": "scheduleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "medicationId",
+            "columnName": "medicationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "localTime",
+            "columnName": "localTime",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "active",
+            "columnName": "active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "effectiveFromEpochDay",
+            "columnName": "effectiveFromEpochDay",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "effectiveThroughEpochDay",
+            "columnName": "effectiveThroughEpochDay",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "scheduleId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_medication_schedules_medicationId",
+            "unique": false,
+            "columnNames": [
+              "medicationId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_medication_schedules_medicationId` ON `${TABLE_NAME}` (`medicationId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "medications",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "medicationId"
+            ],
+            "referencedColumns": [
+              "medicationId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "dose_occurrences",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`occurrenceId` TEXT NOT NULL, `medicationId` TEXT NOT NULL, `scheduleId` TEXT NOT NULL, `scheduledLocalDateEpochDay` INTEGER NOT NULL, `scheduledAtEpochMs` INTEGER NOT NULL, `recordedAtEpochMs` INTEGER, `status` TEXT NOT NULL, `snoozedUntilEpochMs` INTEGER, PRIMARY KEY(`occurrenceId`), FOREIGN KEY(`medicationId`) REFERENCES `medications`(`medicationId`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`scheduleId`) REFERENCES `medication_schedules`(`scheduleId`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "occurrenceId",
+            "columnName": "occurrenceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "medicationId",
+            "columnName": "medicationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduleId",
+            "columnName": "scheduleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduledLocalDateEpochDay",
+            "columnName": "scheduledLocalDateEpochDay",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scheduledAtEpochMs",
+            "columnName": "scheduledAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordedAtEpochMs",
+            "columnName": "recordedAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "snoozedUntilEpochMs",
+            "columnName": "snoozedUntilEpochMs",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "occurrenceId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_dose_occurrences_medicationId_scheduledAtEpochMs",
+            "unique": true,
+            "columnNames": [
+              "medicationId",
+              "scheduledAtEpochMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_dose_occurrences_medicationId_scheduledAtEpochMs` ON `${TABLE_NAME}` (`medicationId`, `scheduledAtEpochMs`)"
+          },
+          {
+            "name": "index_dose_occurrences_scheduledAtEpochMs",
+            "unique": false,
+            "columnNames": [
+              "scheduledAtEpochMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_dose_occurrences_scheduledAtEpochMs` ON `${TABLE_NAME}` (`scheduledAtEpochMs`)"
+          },
+          {
+            "name": "index_dose_occurrences_scheduleId",
+            "unique": false,
+            "columnNames": [
+              "scheduleId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_dose_occurrences_scheduleId` ON `${TABLE_NAME}` (`scheduleId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "medications",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "medicationId"
+            ],
+            "referencedColumns": [
+              "medicationId"
+            ]
+          },
+          {
+            "table": "medication_schedules",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "scheduleId"
+            ],
+            "referencedColumns": [
+              "scheduleId"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "stock_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`eventId` TEXT NOT NULL, `medicationId` TEXT NOT NULL, `eventType` TEXT NOT NULL, `deltaUnits` INTEGER NOT NULL, `resultingBaselineCount` INTEGER NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, `note` TEXT, PRIMARY KEY(`eventId`), FOREIGN KEY(`medicationId`) REFERENCES `medications`(`medicationId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "eventId",
+            "columnName": "eventId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "medicationId",
+            "columnName": "medicationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventType",
+            "columnName": "eventType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deltaUnits",
+            "columnName": "deltaUnits",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resultingBaselineCount",
+            "columnName": "resultingBaselineCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "eventId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_stock_events_medicationId_createdAtEpochMs",
+            "unique": false,
+            "columnNames": [
+              "medicationId",
+              "createdAtEpochMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_stock_events_medicationId_createdAtEpochMs` ON `${TABLE_NAME}` (`medicationId`, `createdAtEpochMs`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "medications",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "medicationId"
+            ],
+            "referencedColumns": [
+              "medicationId"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a076e39cb24d2364d23aafb5a528dd50')"
+    ]
+  }
+}

@@ -14,12 +14,17 @@ public final class StockEstimateCalculator {
                 || startingUnits < 0 || unitsPerDose < 1 || occurrences == null) {
             return OptionalInt.empty();
         }
-        long reportedTaken = occurrences.stream()
+        long reportedTaken = countReportedTakenSinceBaseline(baselineAt, now, occurrences);
+        long remaining = (long) startingUnits - reportedTaken * unitsPerDose;
+        return OptionalInt.of((int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, remaining)));
+    }
+
+    public static long countReportedTakenSinceBaseline(Instant baselineAt, Instant now, List<DoseOccurrence> occurrences) {
+        if (baselineAt == null || now == null || occurrences == null) return 0L;
+        return occurrences.stream()
                 .filter(dose -> dose.getStatus() == DoseStatus.TAKEN)
                 .filter(dose -> !dose.getScheduledAt().isBefore(baselineAt)
                         && !dose.getScheduledAt().isAfter(now))
                 .count();
-        long remaining = (long) startingUnits - reportedTaken * unitsPerDose;
-        return OptionalInt.of((int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, remaining)));
     }
 }

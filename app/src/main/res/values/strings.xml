@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MEDORA</string>
+    <string name="auth_brand_eyebrow">MEDORA</string>
+    <string name="auth_hero_title">Your health journey, made a little easier.</string>
+    <string name="auth_hero_subtitle">Small steps. Gentle reminders. Better routines.</string>
+    <string name="auth_sign_in_title">Welcome back.</string>
+    <string name="auth_sign_in_subtitle">Let\'s pick up where you left off.</string>
+    <string name="auth_create_title">Create your account.</string>
+    <string name="auth_create_subtitle">A calm, private place for your daily routine.</string>
+    <string name="auth_tab_sign_in">Sign in</string>
+    <string name="auth_tab_create_account">Create account</string>
+    <string name="auth_label_name">Your name · Optional</string>
+    <string name="auth_hint_name">For example, Alex</string>
+    <string name="auth_label_email">Email address</string>
+    <string name="auth_hint_email">name@example.com</string>
+    <string name="auth_label_password">Password</string>
+    <string name="auth_hint_password">At least 6 characters</string>
+    <string name="auth_password_helper">Use at least 6 characters.</string>
+    <string name="auth_label_confirm_password">Confirm password</string>
+    <string name="auth_hint_confirm_password">Enter the password again</string>
+    <string name="auth_forgot_password">Forgot password?</string>
+    <string name="auth_action_sign_in">Sign in</string>
+    <string name="auth_action_create_account">Create account</string>
+    <string name="auth_busy_sign_in">Signing in…</string>
+    <string name="auth_busy_create_account">Creating account…</string>
+    <string name="auth_busy_reset">Sending reset email…</string>
+    <string name="auth_switch_to_create">New to MEDORA? Create an account</string>
+    <string name="auth_switch_to_sign_in">Already have an account? Sign in</string>
+    <string name="auth_privacy_title">Your routine stays yours</string>
+    <string name="auth_privacy_body">Your schedule and dose history stay private to your MEDORA account. New accounts receive a verification link for optional cloud backup.</string>
+    <string name="auth_show_password">Show password</string>
+    <string name="auth_hide_password">Hide password</string>
+    <string name="auth_error_title">Please check your details</string>
+    <string name="auth_notice_title">Account update</string>
+
+    <string name="loading_brand">MEDORA</string>
+    <string name="loading_tagline">Your health routine, one step at a time</string>
+    <string name="loading_step_auth">Checking your session…</string>
+    <string name="loading_step_data">Preparing today\'s schedule…</string>
+    <string name="loading_step_reminders">Checking gentle reminders…</string>
+    <string name="loading_step_ready">Ready for your day…</string>
+    <string name="loading_error_title">Could not prepare MEDORA</string>
+    <string name="loading_retry">Try again</string>
+    <string name="loading_sign_out">Back to sign in</string>
+</resources>

@@ -22,3 +22,8 @@ tasks.register('verifyCore', JavaExec) {
     classpath = files(verificationClasses)
     mainClass = 'com.medora.app.CoreTestSuite'
 }
+
+tasks.named('test') {
+    failOnNoDiscoveredTests = false
+    dependsOn tasks.named('verifyCore')
+}

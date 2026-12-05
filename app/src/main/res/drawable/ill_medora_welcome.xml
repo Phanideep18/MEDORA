@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="112dp"
+    android:viewportWidth="320"
+    android:viewportHeight="112">
+    <!-- Soft organic sage backdrop shape -->
+    <path
+        android:fillColor="#E8F1EB"
+        android:pathData="M24,18C24,8.06 32.06,0 42,0H278C287.94,0 296,8.06 296,18V94C296,103.94 287.94,112 278,112H42C32.06,112 24,103.94 24,94V18Z" />
+    <!-- Subtle mint botanical hill -->
+    <path
+        android:fillColor="#DCEFE5"
+        android:pathData="M24,78C76,56 126,64 174,80C220,96 262,84 296,68V94C296,103.94 287.94,112 278,112H42C32.06,112 24,103.94 24,94V78Z" />
+    <!-- Warm sun circle -->
+    <path
+        android:fillColor="#E4B66D"
+        android:fillAlpha="0.35"
+        android:pathData="M250,30A18,18 0 1,0 250,66A18,18 0 1,0 250,30Z" />
+    <!-- Botanical leaf stem left -->
+    <path
+        android:fillColor="#9BBEAA"
+        android:pathData="M78,94C76,72 86,52 104,38C98,58 92,76 84,94H78Z" />
+    <path
+        android:fillColor="#245C4A"
+        android:fillAlpha="0.85"
+        android:pathData="M62,56C72,50 86,54 90,66C78,72 64,68 62,56Z" />
+    <!-- Centered pill-heart wellness emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M160,24C178.78,24 194,39.22 194,58C194,76.78 178.78,92 160,92C141.22,92 126,76.78 126,58C126,39.22 141.22,24 160,24Z" />
+    <path
+        android:fillColor="#B9E5DB"
+        android:pathData="M150,48L170,68C173.3,71.3 178.7,71.3 182,68C185.3,64.7 185.3,59.3 182,56L162,36C158.7,32.7 153.3,32.7 150,36C146.7,39.3 146.7,44.7 150,48Z"
+        android:fillAlpha="0.5" />
+    <path
+        android:fillColor="#245C4A"
+        android:pathData="M157,41C157,39.34 158.34,38 160,38C161.66,38 163,39.34 163,41V55H177C178.66,55 180,56.34 180,58C180,59.66 178.66,61 177,61H163V75C163,76.66 161.66,78 160,78C158.34,78 157,76.66 157,75V61H143C141.34,61 140,59.66 140,58C140,56.34 141.34,55 143,55H157V41Z" />
+    <!-- Small delicate sage leaf right -->
+    <path
+        android:fillColor="#5C9876"
+        android:fillAlpha="0.7"
+        android:pathData="M236,78C244,68 258,68 264,78C256,88 242,88 236,78Z" />
+</vector>

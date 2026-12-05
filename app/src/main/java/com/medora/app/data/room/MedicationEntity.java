@@ -2,6 +2,7 @@ package com.medora.app.data.room;
 
 import androidx.annotation.NonNull;
 import androidx.room.Entity;
+import androidx.room.Ignore;
 import androidx.room.PrimaryKey;
 
 @Entity(tableName = "medications")
@@ -27,15 +28,35 @@ public class MedicationEntity {
     public String prescriptionImageUri;
     /** Optional reminder time for user-reviewed refill; independent of dose outcomes. */
     public Long refillReminderAtEpochMs;
+    /** Optional user-configured days before predicted run-out to raise a refill notice. */
+    public Integer refillLeadDays;
+    /** Quantity added in the user's most recent refill for quick re-entry. */
+    public Integer lastRefillQuantity;
+    /** Timestamp of the user's most recent logged refill. */
+    public Long lastRefilledAtEpochMs;
     public Long endDateEpochDay;
     public long createdAtEpochMs;
     public long updatedAtEpochMs;
+
+    @Ignore
+    public MedicationEntity(@NonNull String medicationId, @NonNull String name, String dosage,
+                            @NonNull String dosageForm, boolean archived, Long archivedAtEpochMs, boolean paused, Long pausedAtEpochMs,
+                            boolean remindersEnabled, Integer stockCount, Integer lowStockThreshold,
+                            Integer stockUnitsPerDose, Long stockBaselineAtEpochMs, String stockUnitLabel,
+                            Long endDateEpochDay, String prescriptionImageUri, Long refillReminderAtEpochMs,
+                            long createdAtEpochMs, long updatedAtEpochMs) {
+        this(medicationId, name, dosage, dosageForm, archived, archivedAtEpochMs, paused, pausedAtEpochMs,
+                remindersEnabled, stockCount, lowStockThreshold, stockUnitsPerDose, stockBaselineAtEpochMs,
+                stockUnitLabel, endDateEpochDay, prescriptionImageUri, refillReminderAtEpochMs,
+                null, null, null, createdAtEpochMs, updatedAtEpochMs);
+    }
 
     public MedicationEntity(@NonNull String medicationId, @NonNull String name, String dosage,
                             @NonNull String dosageForm, boolean archived, Long archivedAtEpochMs, boolean paused, Long pausedAtEpochMs,
                             boolean remindersEnabled, Integer stockCount, Integer lowStockThreshold,
                             Integer stockUnitsPerDose, Long stockBaselineAtEpochMs, String stockUnitLabel,
                             Long endDateEpochDay, String prescriptionImageUri, Long refillReminderAtEpochMs,
+                            Integer refillLeadDays, Integer lastRefillQuantity, Long lastRefilledAtEpochMs,
                             long createdAtEpochMs, long updatedAtEpochMs) {
         this.medicationId = medicationId;
         this.name = name;
@@ -53,6 +74,9 @@ public class MedicationEntity {
         this.stockUnitLabel = stockUnitLabel;
         this.prescriptionImageUri = prescriptionImageUri;
         this.refillReminderAtEpochMs = refillReminderAtEpochMs;
+        this.refillLeadDays = refillLeadDays;
+        this.lastRefillQuantity = lastRefillQuantity;
+        this.lastRefilledAtEpochMs = lastRefilledAtEpochMs;
         this.endDateEpochDay = endDateEpochDay;
         this.createdAtEpochMs = createdAtEpochMs;
         this.updatedAtEpochMs = updatedAtEpochMs;

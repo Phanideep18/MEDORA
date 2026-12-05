@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="36dp"
+    android:height="36dp"
+    android:viewportWidth="36"
+    android:viewportHeight="36">
+    <!-- Refined botanical wellness mark -->
+    <path
+        android:fillColor="#DCEFE5"
+        android:pathData="M18,3C25.5,3 31,8.5 31,16C31,24.5 24.8,30.7 18,33C11.2,30.7 5,24.5 5,16C5,8.5 10.5,3 18,3Z" />
+    <path
+        android:fillColor="#245C4A"
+        android:pathData="M16,10.5C16,9.67 16.67,9 17.5,9H18.5C19.33,9 20,9.67 20,10.5V15H24.5C25.33,15 26,15.67 26,16.5V17.5C26,18.33 25.33,19 24.5,19H20V23.5C20,24.33 19.33,25 18.5,25H17.5C16.67,25 16,24.33 16,23.5V19H11.5C10.67,19 10,18.33 10,17.5V16.5C10,15.67 10.67,15 11.5,15H16V10.5Z" />
+</vector>

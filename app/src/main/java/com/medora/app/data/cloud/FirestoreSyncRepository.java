@@ -6,7 +6,6 @@ import android.content.SharedPreferences;
 import androidx.annotation.Nullable;
 
 import com.google.android.gms.tasks.Tasks;
-import com.google.firebase.FirebaseApp;
 import com.google.firebase.auth.FirebaseUser;
 import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FirebaseFirestore;
@@ -19,11 +18,11 @@ import com.medora.app.data.room.DoseOccurrenceEntity;
 import com.medora.app.data.room.MedicationDao;
 import com.medora.app.data.room.MedicationEntity;
 import com.medora.app.data.room.MedicationScheduleEntity;
+import com.medora.app.domain.AccountStorageKey;
 import com.medora.app.domain.DoseOutcomeMergePolicy;
 import com.medora.app.domain.DoseStatus;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,24 +43,32 @@ public final class FirestoreSyncRepository {
         static Result of(State state, String message) { return new Result(state, message); }
     }
 
-    private static final String PREFS = "medora_cloud_sync";
+    private static final String LEGACY_PREFS = "medora_cloud_sync";
     private static final String OWNER_UID = "local_data_owner_uid";
     private static final int BATCH_SIZE = 400;
     private static final long TASK_TIMEOUT_SECONDS = 45;
+    private final String accountUid;
     private final SharedPreferences preferences;
     @Nullable private final FirebaseFirestore firestore;
 
-    public FirestoreSyncRepository(Context context) {
-        preferences = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        FirebaseFirestore initialized = null;
-        try {
-            FirebaseApp app = FirebaseApp.getInstance();
-            initialized = FirebaseFirestore.getInstance(app);
-        } catch (RuntimeException ignored) {
-            // Firebase setup failures do not disable Room or the local medication experience.
+    public FirestoreSyncRepository(Context context, String uid) {
+        Context appContext = context.getApplicationContext();
+        accountUid = uid == null ? "" : uid.trim();
+        preferences = appContext.getSharedPreferences(AccountStorageKey.syncPrefsName(accountUid), Context.MODE_PRIVATE);
+        if (!preferences.contains(OWNER_UID)) {
+            SharedPreferences legacy = appContext.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
+            String legacyOwner = legacy.getString(OWNER_UID, null);
+            if (accountUid.equals(legacyOwner)) {
+                preferences.edit()
+                        .putString(OWNER_UID, legacyOwner)
+                        .putLong("last_successful_sync", legacy.getLong("last_successful_sync", 0L))
+                        .apply();
+            }
         }
-        firestore = initialized;
+        firestore = FirestoreProvider.get(appContext);
     }
+
+    public String accountUid() { return accountUid; }
 
     public boolean isConfigured() { return firestore != null; }
     @Nullable public String linkedUid() { return preferences.getString(OWNER_UID, null); }
@@ -119,7 +126,9 @@ public final class FirestoreSyncRepository {
             return Result.of(State.SYNCED, "MEDORA data synced to your private Firebase account. Your on-device copy remains available.");
         } catch (Exception failure) {
             Throwable cause = failure;
-            while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+            while (cause != null && !(cause instanceof FirebaseFirestoreException) && cause.getCause() != cause) {
+                cause = cause.getCause();
+            }
             if (cause instanceof FirebaseFirestoreException) {
                 FirebaseFirestoreException.Code code = ((FirebaseFirestoreException) cause).getCode();
                 if (code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
@@ -166,6 +175,8 @@ public final class FirestoreSyncRepository {
                     intValue(doc, "lowStockThreshold"), intValue(doc, "stockUnitsPerDose"),
                     longValue(doc, "stockBaselineAtEpochMs"), string(doc, "stockUnitLabel"),
                     longValue(doc, "endDateEpochDay"), null, longValue(doc, "refillReminderAtEpochMs"),
+                    intValue(doc, "refillLeadDays"), intValue(doc, "lastRefillQuantity"),
+                    longValue(doc, "lastRefilledAtEpochMs"),
                     number(doc, "createdAtEpochMs", 0), number(doc, "updatedAtEpochMs", 0)));
         }
         return result;
@@ -275,7 +286,9 @@ public final class FirestoreSyncRepository {
         map.put("remindersEnabled", row.remindersEnabled); map.put("stockCount", row.stockCount);
         map.put("lowStockThreshold", row.lowStockThreshold); map.put("stockUnitsPerDose", row.stockUnitsPerDose);
         map.put("stockBaselineAtEpochMs", row.stockBaselineAtEpochMs); map.put("stockUnitLabel", row.stockUnitLabel);
-        map.put("refillReminderAtEpochMs", row.refillReminderAtEpochMs); map.put("endDateEpochDay", row.endDateEpochDay);
+        map.put("refillReminderAtEpochMs", row.refillReminderAtEpochMs); map.put("refillLeadDays", row.refillLeadDays);
+        map.put("lastRefillQuantity", row.lastRefillQuantity); map.put("lastRefilledAtEpochMs", row.lastRefilledAtEpochMs);
+        map.put("endDateEpochDay", row.endDateEpochDay);
         map.put("createdAtEpochMs", row.createdAtEpochMs); map.put("updatedAtEpochMs", row.updatedAtEpochMs);
         return map;
     }

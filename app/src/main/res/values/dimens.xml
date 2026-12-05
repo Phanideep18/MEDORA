@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="medora_page_horizontal">20dp</dimen>
+    <dimen name="medora_page_top">16dp</dimen>
+    <dimen name="medora_page_bottom">28dp</dimen>
+    <dimen name="medora_card_radius">18dp</dimen>
+    <dimen name="medora_input_radius">14dp</dimen>
+    <dimen name="medora_button_radius">14dp</dimen>
+    <dimen name="medora_pill_radius">18dp</dimen>
+    <dimen name="medora_card_padding">18dp</dimen>
+    <dimen name="medora_section_gap">20dp</dimen>
+    <dimen name="medora_item_gap">12dp</dimen>
+    <dimen name="medora_touch_min">48dp</dimen>
+    <dimen name="medora_button_min">52dp</dimen>
+</resources>
