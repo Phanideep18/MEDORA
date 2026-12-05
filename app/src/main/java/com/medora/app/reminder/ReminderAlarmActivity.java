@@ -242,15 +242,11 @@ public final class ReminderAlarmActivity extends Activity {
         try {
             Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             if (v != null && v.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    v.vibrate(VibrationEffect.createWaveform(VIBRATION_PATTERN, 0),
-                            new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_ALARM)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                    .build());
-                } else {
-                    v.vibrate(VIBRATION_PATTERN, 0);
-                }
+                v.vibrate(VibrationEffect.createWaveform(VIBRATION_PATTERN, 0),
+                        new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build());
                 vibrator = v;
             }
         } catch (Exception ignored) {

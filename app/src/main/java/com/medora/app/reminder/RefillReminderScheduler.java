@@ -22,18 +22,13 @@ public final class RefillReminderScheduler {
         boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms();
         if (canExact) {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
-                } else {
-                    manager.setExact(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
-                }
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
                 return;
             } catch (SecurityException ignored) {
                 // Fall back below if exact alarm permission is unavailable.
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
-        else manager.set(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atEpochMs, pending);
     }
 
     public static void cancel(Context context, @Nullable String uid, String medicationId) {
@@ -61,7 +56,7 @@ public final class RefillReminderScheduler {
         if (uid != null && !uid.trim().isEmpty()) {
             intent.putExtra(ReminderScheduler.EXTRA_USER_UID, uid);
         }
-        int flags = mode | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        int flags = mode | PendingIntent.FLAG_IMMUTABLE;
         int code = uid == null || uid.trim().isEmpty()
                 ? (medicationId.hashCode() ^ 0x4d4544)
                 : ((uid.trim() + ":" + medicationId).hashCode() ^ 0x4d4544);

@@ -47,7 +47,7 @@ public final class RefillReminderReceiver extends BroadcastReceiver {
                 ReminderReceiver.ensureChannel(context);
                 android.app.NotificationManager nm = context.getSystemService(NotificationManager.class);
                 if (nm == null) return;
-                if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_ID) == null) {
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                     nm.createNotificationChannel(new android.app.NotificationChannel(CHANNEL_ID, "Refill reminders", NotificationManager.IMPORTANCE_DEFAULT));
                 }
 
@@ -74,7 +74,7 @@ public final class RefillReminderReceiver extends BroadcastReceiver {
                         .putExtra(EXTRA_MEDICATION_ID, medicationId)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 PendingIntent content = PendingIntent.getActivity(context, medicationId.hashCode() ^ 0x524546,
-                        open, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+                        open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 Notification notification = new Notification.Builder(context, CHANNEL_ID)
                         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                         .setContentTitle("Refill reminder · " + med.name)

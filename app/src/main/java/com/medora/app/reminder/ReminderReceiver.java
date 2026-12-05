@@ -92,8 +92,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
                             context,
                             occurrenceId.hashCode() ^ 0x4653,
                             alarmIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
-                    Uri alarmSound = alarmSoundUri();
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                     Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
                             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                             .setContentTitle("Use this " + formWord + " now · " + med.name)
@@ -105,18 +104,14 @@ public final class ReminderReceiver extends BroadcastReceiver {
                             .setFullScreenIntent(fullScreenPending, true)
                             .setAutoCancel(true)
                             .setCategory(Notification.CATEGORY_ALARM)
-                            .setVisibility(Notification.VISIBILITY_PUBLIC)
-                            .setPriority(Notification.PRIORITY_MAX);
-                    if (Build.VERSION.SDK_INT < 26) {
-                        if (alarmSound != null) builder.setSound(alarmSound);
-                        builder.setVibrate(VIBRATION_PATTERN);
-                    }
+                            .setVisibility(Notification.VISIBILITY_PUBLIC);
                     NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
                     if (manager != null) manager.notify(occurrenceId.hashCode(), builder.build());
                 }
 
                 context.sendBroadcast(new Intent(ACTION_ALARM_FIRED).setPackage(context.getPackageName()));
-                context.sendBroadcast(new Intent(context, ReminderRescheduleReceiver.class));
+                context.sendBroadcast(new Intent(context, ReminderRescheduleReceiver.class)
+                        .setAction(ReminderRescheduleReceiver.ACTION_RESCHEDULE));
             } finally {
                 if (lock != null && lock.isHeld()) lock.release();
                 pendingResult.finish();
@@ -125,30 +120,28 @@ public final class ReminderReceiver extends BroadcastReceiver {
     }
 
     public static void ensureChannel(Context context) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationManager manager = context.getSystemService(NotificationManager.class);
-            if (manager == null) return;
-            if (manager.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
-                manager.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        if (manager.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+            manager.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+        }
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID, "Medication alarms", NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription("Exact-time alarms for scheduled medications.");
+            channel.enableVibration(true);
+            channel.setVibrationPattern(VIBRATION_PATTERN);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            channel.setBypassDnd(true);
+            Uri alarmSound = alarmSoundUri();
+            if (alarmSound != null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                channel.setSound(alarmSound, attrs);
             }
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                NotificationChannel channel = new NotificationChannel(
-                        CHANNEL_ID, "Medication alarms", NotificationManager.IMPORTANCE_HIGH);
-                channel.setDescription("Exact-time alarms for scheduled medications.");
-                channel.enableVibration(true);
-                channel.setVibrationPattern(VIBRATION_PATTERN);
-                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                channel.setBypassDnd(true);
-                Uri alarmSound = alarmSoundUri();
-                if (alarmSound != null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build();
-                    channel.setSound(alarmSound, attrs);
-                }
-                manager.createNotificationChannel(channel);
-            }
+            manager.createNotificationChannel(channel);
         }
     }
 

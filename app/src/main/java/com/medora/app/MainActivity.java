@@ -1,5 +1,6 @@
 package com.medora.app;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.AlertDialog;
@@ -20,8 +21,6 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -76,7 +75,6 @@ import com.medora.app.reminder.RefillReminderScheduler;
 import com.medora.app.reminder.ReminderReceiver;
 import com.medora.app.reminder.ReminderScheduler;
 import com.medora.app.reminder.StockAlertEvaluator;
-import com.medora.app.ui.MedoraLoadingActivity;
 import com.medora.app.ui.MedoraThemeTokens;
 
 import java.time.Instant;
@@ -181,6 +179,7 @@ public final class MainActivity extends Activity {
     private LocalDate formEnd;
     private Snapshot snapshot = new Snapshot();
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     @Override public void onCreate(@Nullable Bundle state) {
         super.onCreate(state);
         if (!ensureAuthenticatedEntry()) return;
@@ -211,10 +210,12 @@ public final class MainActivity extends Activity {
         simpleView = uiPrefs().getBoolean("simple_view", false);
         textScale = uiPrefs().getFloat("text_scale", 1.0f);
         ReminderReceiver.ensureChannel(this);
-        IntentFilter exactFilter = new IntentFilter(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(exactAlarmStateReceiver, exactFilter, RECEIVER_NOT_EXPORTED);
-        else registerReceiver(exactAlarmStateReceiver, exactFilter);
-        exactAlarmReceiverRegistered = true;
+        if (Build.VERSION.SDK_INT >= 31) {
+            IntentFilter exactFilter = new IntentFilter(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(exactAlarmStateReceiver, exactFilter, RECEIVER_NOT_EXPORTED);
+            else registerReceiver(exactAlarmStateReceiver, exactFilter);
+            exactAlarmReceiverRegistered = true;
+        }
         applyLaunchIntent(getIntent());
         buildNavigation();
         if (Build.VERSION.SDK_INT >= 33) {
@@ -224,6 +225,7 @@ public final class MainActivity extends Activity {
         refreshData();
     }
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     @Override protected void onStart() {
         super.onStart();
         authRepository().addAuthStateListener(authStateListener);
@@ -395,6 +397,7 @@ public final class MainActivity extends Activity {
         });
     }
 
+    @SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() {
         if (navigateBack()) return;
         super.onBackPressed();
@@ -3957,7 +3960,7 @@ public final class MainActivity extends Activity {
         row.setBackground(ui.rounded(color, 12));
         row.addView(text(label, 14, ui.textPrimary, false), new LinearLayout.LayoutParams(0, dp(28), 1));
         TextView n = text(String.valueOf(count), 15, ui.deepForest, true);
-        n.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        n.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         row.addView(n);
         add(parent, row, 0, dp(6));
     }
@@ -3988,7 +3991,7 @@ public final class MainActivity extends Activity {
         row.addView(left, new LinearLayout.LayoutParams(0, dp(36), 1));
         if (trailing != null) {
             TextView right = text(trailing, 13, ui.textSecondary, false);
-            right.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+            right.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             row.addView(right);
         }
         add(parent, row, 0, dp(6));

@@ -59,7 +59,7 @@ public final class StockAlertEvaluator {
         }
         NotificationManager nm = appContext.getSystemService(NotificationManager.class);
         if (nm == null) return;
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(RefillReminderReceiver.CHANNEL_ID) == null) {
+        if (nm.getNotificationChannel(RefillReminderReceiver.CHANNEL_ID) == null) {
             nm.createNotificationChannel(new NotificationChannel(
                     RefillReminderReceiver.CHANNEL_ID, "Refill reminders", NotificationManager.IMPORTANCE_DEFAULT));
         }
@@ -86,7 +86,7 @@ public final class StockAlertEvaluator {
         PendingIntent content = PendingIntent.getActivity(appContext,
                 med.medicationId.hashCode() ^ 0x4C4F57,
                 open,
-                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Notification notification = new Notification.Builder(appContext, RefillReminderReceiver.CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)

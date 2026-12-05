@@ -36,7 +36,7 @@ public final class ReminderScheduler {
                     .putExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID, dose.occurrenceId)
                     .putExtra(EXTRA_USER_UID, uid)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            int showFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            int showFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
             PendingIntent showPending = PendingIntent.getActivity(
                     context, requestCode(uid, dose.occurrenceId) ^ 0x414C4D, showIntent, showFlags);
             try {
@@ -46,11 +46,7 @@ public final class ReminderScheduler {
                 // Fall back below if exact alarm permission was revoked mid-flight.
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending);
-        } else {
-            manager.setExact(AlarmManager.RTC_WAKEUP, fireAt, pending);
-        }
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, fireAt, pending);
     }
 
     public static void cancel(Context context, @Nullable String uid, String occurrenceId) {
@@ -79,7 +75,7 @@ public final class ReminderScheduler {
         if (uid != null && !uid.trim().isEmpty()) {
             intent.putExtra(EXTRA_USER_UID, uid);
         }
-        int flags = mode | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        int flags = mode | PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getBroadcast(context, requestCode(uid, occurrenceId), intent, flags);
     }
 

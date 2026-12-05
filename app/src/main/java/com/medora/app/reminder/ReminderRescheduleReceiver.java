@@ -22,7 +22,19 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 
 public final class ReminderRescheduleReceiver extends BroadcastReceiver {
+    public static final String ACTION_RESCHEDULE = "com.medora.app.ACTION_RESCHEDULE";
+
     @Override public void onReceive(Context context, Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
+                && !Intent.ACTION_TIME_CHANGED.equals(action)
+                && !Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                && !Intent.ACTION_DATE_CHANGED.equals(action)
+                && !"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED".equals(action)
+                && !ACTION_RESCHEDULE.equals(action)) {
+            return;
+        }
         FirebaseUser activeUser = new FirebaseAuthRepository(context).currentUser();
         if (activeUser == null) return;
         final String uid = activeUser.getUid();
