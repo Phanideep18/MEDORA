@@ -13,6 +13,8 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 
+import com.google.firebase.auth.FirebaseUser;
+import com.medora.app.auth.FirebaseAuthRepository;
 import com.medora.app.data.room.DoseOccurrenceEntity;
 import com.medora.app.data.room.MedoraDatabaseProvider;
 import com.medora.app.data.room.MedicationEntity;
@@ -35,6 +37,12 @@ public final class ReminderReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String occurrenceId = intent.getStringExtra(EXTRA_OCCURRENCE_ID);
         if (occurrenceId == null) return;
+        FirebaseUser activeUser = new FirebaseAuthRepository(context).currentUser();
+        if (activeUser == null) return;
+        String targetUid = intent.getStringExtra(ReminderScheduler.EXTRA_USER_UID);
+        if (targetUid != null && !targetUid.equals(activeUser.getUid())) return;
+        final String uid = activeUser.getUid();
+
         PendingResult pendingResult = goAsync();
         android.os.PowerManager power = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
         android.os.PowerManager.WakeLock lock = power == null ? null : power.newWakeLock(
@@ -42,7 +50,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
         if (lock != null) lock.acquire(10000L);
         RECEIVER_EXECUTOR.execute(() -> {
             try {
-                com.medora.app.data.room.MedicationDao dao = MedoraDatabaseProvider.get(context).medicationDao();
+                com.medora.app.data.room.MedicationDao dao = MedoraDatabaseProvider.get(context, uid).medicationDao();
                 DoseOccurrenceEntity dose = dao.occurrence(occurrenceId);
                 if (dose == null || !"UNCONFIRMED".equals(dose.status)) return;
                 MedicationEntity med = dao.medication(dose.medicationId);
@@ -51,7 +59,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
                 long expected = dose.snoozedUntilEpochMs != null && dose.snoozedUntilEpochMs > dose.scheduledAtEpochMs
                         ? dose.snoozedUntilEpochMs : dose.scheduledAtEpochMs;
                 if (expected > now + 60_000L) {
-                    ReminderScheduler.schedule(context, dose, med);
+                    ReminderScheduler.schedule(context, uid, dose, med);
                     return;
                 }
 
@@ -62,6 +70,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
 
                 Intent alarmIntent = new Intent(context, ReminderAlarmActivity.class)
                         .putExtra(EXTRA_OCCURRENCE_ID, occurrenceId)
+                        .putExtra(ReminderScheduler.EXTRA_USER_UID, uid)
                         .putExtra(EXTRA_MED_NAME, med.name)
                         .putExtra(EXTRA_MED_DOSAGE, med.dosage)
                         .putExtra(EXTRA_MED_FORM, med.dosageForm)

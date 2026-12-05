@@ -352,7 +352,6 @@ public final class AuthActivity extends Activity {
         if (accountNotice != null && !accountNotice.trim().isEmpty()) {
             next.putExtra(EXTRA_ACCOUNT_NOTICE, accountNotice);
         }
-        next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         startActivity(next);
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
         finish();

@@ -9,7 +9,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
+import com.google.firebase.auth.FirebaseUser;
 import com.medora.app.MainActivity;
+import com.medora.app.auth.FirebaseAuthRepository;
 import com.medora.app.data.room.MedicationDao;
 import com.medora.app.data.room.MedicationEntity;
 import com.medora.app.data.room.MedoraDatabaseProvider;
@@ -28,10 +30,16 @@ public final class RefillReminderReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String medicationId = intent.getStringExtra(EXTRA_MEDICATION_ID);
         if (medicationId == null) return;
+        FirebaseUser activeUser = new FirebaseAuthRepository(context).currentUser();
+        if (activeUser == null) return;
+        String targetUid = intent.getStringExtra(ReminderScheduler.EXTRA_USER_UID);
+        if (targetUid != null && !targetUid.equals(activeUser.getUid())) return;
+        final String uid = activeUser.getUid();
+
         PendingResult result = goAsync();
         Executors.newSingleThreadExecutor().execute(() -> {
             try {
-                MedicationDao dao = MedoraDatabaseProvider.get(context).medicationDao();
+                MedicationDao dao = MedoraDatabaseProvider.get(context, uid).medicationDao();
                 MedicationEntity med = dao.medication(medicationId);
                 long now = System.currentTimeMillis();
                 if (med == null || med.archived || med.refillReminderAtEpochMs == null || med.refillReminderAtEpochMs > now) return;

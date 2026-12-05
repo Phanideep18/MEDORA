@@ -59,8 +59,9 @@ public final class MedoraAppInitializer {
         Context appContext = context.getApplicationContext();
         if (listener != null) listener.onStep(Step.PREPARING_DATA);
 
+        String uid = user.getUid();
         ReminderReceiver.ensureChannel(appContext);
-        MedoraDatabase database = MedoraDatabaseProvider.get(appContext);
+        MedoraDatabase database = MedoraDatabaseProvider.get(appContext, uid);
         MedicationDao dao = database.medicationDao();
 
         LocalDate today = LocalDate.now();
@@ -76,7 +77,7 @@ public final class MedoraAppInitializer {
             medsById.put(med.medicationId, med);
             if (med.archived) continue;
             if (!med.paused && med.refillReminderAtEpochMs != null) {
-                RefillReminderScheduler.schedule(appContext, med.medicationId,
+                RefillReminderScheduler.schedule(appContext, uid, med.medicationId,
                         Math.max(now + 1000L, med.refillReminderAtEpochMs));
             }
             for (MedicationScheduleEntity schedule : dao.activeSchedules(med.medicationId)) {
@@ -105,7 +106,7 @@ public final class MedoraAppInitializer {
         for (DoseOccurrenceEntity occurrence : dao.plannedOccurrences(dayStart, alarmHorizon)) {
             MedicationEntity med = medsById.get(occurrence.medicationId);
             if (med != null && med.remindersEnabled) {
-                ReminderScheduler.schedule(appContext, occurrence, med);
+                ReminderScheduler.schedule(appContext, uid, occurrence, med);
             }
         }
 

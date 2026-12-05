@@ -16,6 +16,7 @@ import com.medora.app.data.room.MedicationDao;
 import com.medora.app.data.room.MedicationEntity;
 import com.medora.app.data.room.MedoraDatabaseProvider;
 import com.medora.app.data.room.RoomStockRepository;
+import com.medora.app.domain.AccountStorageKey;
 import com.medora.app.domain.RefillPrediction;
 
 import java.time.ZoneId;
@@ -27,16 +28,15 @@ import java.util.Locale;
  * and surfaces at most one gentle low-stock notification per stock baseline.
  */
 public final class StockAlertEvaluator {
-    private static final String PREFS = "medora_stock_alerts";
     private static final String KEY_PREFIX = "alerted_baseline_";
     private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault());
 
     private StockAlertEvaluator() {}
 
-    public static void evaluateAfterDoseTaken(Context context, String occurrenceId) {
-        if (occurrenceId == null) return;
+    public static void evaluateAfterDoseTaken(Context context, String uid, String occurrenceId) {
+        if (occurrenceId == null || uid == null || uid.trim().isEmpty()) return;
         Context appContext = context.getApplicationContext();
-        MedicationDao dao = MedoraDatabaseProvider.get(appContext).medicationDao();
+        MedicationDao dao = MedoraDatabaseProvider.get(appContext, uid).medicationDao();
         DoseOccurrenceEntity dose = dao.occurrence(occurrenceId);
         if (dose == null) return;
         MedicationEntity med = dao.medication(dose.medicationId);
@@ -48,7 +48,8 @@ public final class StockAlertEvaluator {
         RefillPrediction prediction = summary.prediction;
         if (!prediction.needsAttention() || summary.currentRemaining == null) return;
 
-        SharedPreferences prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        SharedPreferences prefs = appContext.getSharedPreferences(
+                AccountStorageKey.stockAlertPrefsName(uid), Context.MODE_PRIVATE);
         long alertedBaseline = prefs.getLong(KEY_PREFIX + med.medicationId, -1L);
         if (alertedBaseline == med.stockBaselineAtEpochMs) return;
 

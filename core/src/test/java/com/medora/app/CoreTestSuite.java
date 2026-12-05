@@ -1,6 +1,7 @@
 package com.medora.app;
 
 import com.medora.app.data.InMemoryDoseOutcomeRepository;
+import com.medora.app.domain.AccountStorageKey;
 import com.medora.app.domain.AdherenceCalculator;
 import com.medora.app.domain.AdherenceReportBuilder;
 import com.medora.app.domain.AdherenceReportInsight;
@@ -8,6 +9,7 @@ import com.medora.app.domain.AdherenceSummary;
 import com.medora.app.domain.AuthInputValidator;
 import com.medora.app.domain.AuthLaunchRouter;
 import com.medora.app.domain.CalendarTimelineItem;
+import com.medora.app.domain.CaregiverInviteValidator;
 import com.medora.app.domain.DoseOccurrence;
 import com.medora.app.domain.DoseStatus;
 import com.medora.app.domain.DoseOutcomeMergePolicy;
@@ -55,7 +57,9 @@ public final class CoreTestSuite {
         run("refill prediction calculates run-out, lead-time, end-date coverage, and edge cases", CoreTestSuite::refillPredictions);
         run("medication calendar deduplicates, orders, distinguishes upcoming, and handles empty dates", CoreTestSuite::medicationCalendar);
         run("adherence report builds per-medication breakdowns and conservative insights", CoreTestSuite::adherenceReport);
-        System.out.println("Core tests passed: " + passed + "/20");
+        run("caregiver connect enforces verified accounts, consent, self-invite block, duplicates, and expiry", CoreTestSuite::caregiverConnectValidation);
+        run("account storage keys isolate per UID and reject blank UIDs", CoreTestSuite::accountStorageIsolation);
+        System.out.println("Core tests passed: " + passed + "/22");
     }
 
     private static void run(String name, Runnable test) {
@@ -424,5 +428,88 @@ public final class CoreTestSuite {
         // Empty period returns empty breakdowns and empty insights
         eq(0, AdherenceReportBuilder.buildMedicationBreakdowns(List.of(), descriptors, START, END, NOW).size());
         eq(0, AdherenceReportBuilder.generateInsights(new AdherenceSummary(0, 0, 0, 0), null, 7, List.of()).size());
+    }
+
+    private static void caregiverConnectValidation() {
+        long now = NOW.toEpochMilli();
+        long future = now + 86_400_000L;
+        long past = now - 1_000L;
+
+        // Requires verified email & consent
+        check(!CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "patient@medora.app", false, "care@medora.app", true, now, List.of(), List.of()).valid,
+                "unverified sender must be blocked");
+        check(!CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "patient@medora.app", true, "care@medora.app", false, now, List.of(), List.of()).valid,
+                "missing consent must be blocked");
+
+        // Self-invitation blocked (case-insensitive)
+        check(!CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "Patient@Medora.app", true, " patient@medora.app ", true, now, List.of(), List.of()).valid,
+                "self-invitation must be blocked");
+
+        // Duplicate pending invitation blocked
+        var existingPending = List.of(new CaregiverInviteValidator.ExistingInvite("care@medora.app", "PENDING", future));
+        check(!CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "patient@medora.app", true, "Care@Medora.app", true, now, existingPending, List.of()).valid,
+                "duplicate pending invite must be blocked");
+
+        // Duplicate active connection blocked
+        var existingActive = List.of(new CaregiverInviteValidator.ExistingConnection("care@medora.app", "ACTIVE"));
+        check(!CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "patient@medora.app", true, "care@medora.app", true, now, List.of(), existingActive).valid,
+                "duplicate active connection must be blocked");
+
+        // Expired or revoked prior invite allows a fresh invitation
+        var expiredInvite = List.of(new CaregiverInviteValidator.ExistingInvite("care@medora.app", "PENDING", past));
+        var validInvite = CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "patient@medora.app", true, " Care@Medora.app ", true, now, expiredInvite, List.of());
+        check(validInvite.valid, "new invite after expiry should succeed");
+        eq("care@medora.app", validInvite.normalizedRecipientEmail);
+
+        // Responder checks: wrong email, unverified, self, expired, non-pending all rejected
+        check(!CaregiverInviteValidator.canRespondToInvitation(
+                "p1", "care@medora.app", "PENDING", future, "c1", "other@medora.app", true, true, now).valid,
+                "wrong email account must not accept");
+        check(!CaregiverInviteValidator.canRespondToInvitation(
+                "p1", "care@medora.app", "PENDING", future, "c1", "care@medora.app", false, true, now).valid,
+                "unverified caregiver must not accept");
+        check(!CaregiverInviteValidator.canRespondToInvitation(
+                "p1", "care@medora.app", "PENDING", future, "p1", "care@medora.app", true, true, now).valid,
+                "same patient UID must not accept");
+        check(!CaregiverInviteValidator.canRespondToInvitation(
+                "p1", "care@medora.app", "PENDING", past, "c1", "care@medora.app", true, true, now).valid,
+                "expired invite must not be accepted");
+        check(!CaregiverInviteValidator.canRespondToInvitation(
+                "p1", "care@medora.app", "REVOKED", future, "c1", "care@medora.app", true, true, now).valid,
+                "revoked invite must not be accepted");
+        check(CaregiverInviteValidator.canRespondToInvitation(
+                "p1", "care@medora.app", "PENDING", future, "c1", "Care@Medora.app", true, true, now).valid,
+                "matching verified caregiver should be allowed to accept");
+        eq("p1_c1", CaregiverInviteValidator.connectionId("p1", "c1"));
+
+        // Revoked connection / revoked invite allows a fresh re-invitation
+        var revokedInvite = List.of(new CaregiverInviteValidator.ExistingInvite("care@medora.app", "REVOKED", future));
+        var revokedConn = List.of(new CaregiverInviteValidator.ExistingConnection("care@medora.app", "REVOKED"));
+        check(CaregiverInviteValidator.validateInvitationRequest(
+                "p1", "patient@medora.app", true, "care@medora.app", true, now, revokedInvite, revokedConn).valid,
+                "re-invite after revocation should succeed");
+    }
+
+    private static void accountStorageIsolation() {
+        String dbA = AccountStorageKey.databaseName("uid-alpha-1");
+        String dbB = AccountStorageKey.databaseName("uid-beta-2");
+        check(!dbA.equals(dbB), "distinct UIDs must have distinct database files");
+        check(dbA.equals(AccountStorageKey.databaseName(" uid-alpha-1 ")), "same UID must be deterministic");
+        check(!AccountStorageKey.syncPrefsName("uid-alpha-1").equals(AccountStorageKey.syncPrefsName("uid-beta-2")),
+                "distinct UIDs must have distinct sync preferences");
+        check(!AccountStorageKey.stockAlertPrefsName("uid-alpha-1").equals(AccountStorageKey.stockAlertPrefsName("uid-beta-2")),
+                "distinct UIDs must have distinct stock alert preferences");
+        check(!AccountStorageKey.uiPrefsName("uid-alpha-1").equals(AccountStorageKey.uiPrefsName("uid-beta-2")),
+                "distinct UIDs must have distinct UI preferences");
+        boolean rejectedBlank = false;
+        try { AccountStorageKey.forUid("  "); }
+        catch (IllegalArgumentException expected) { rejectedBlank = true; }
+        check(rejectedBlank, "blank UID must be rejected");
     }
 }

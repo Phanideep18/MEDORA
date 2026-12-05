@@ -144,9 +144,14 @@ public final class FirebaseAuthRepository {
         user.reload().addOnCompleteListener(task -> {
             if (!task.isSuccessful()) { callback.complete(false, messageFor(task.getException())); return; }
             FirebaseUser refreshed = currentUser();
-            callback.complete(refreshed != null && refreshed.isEmailVerified(),
-                    refreshed != null && refreshed.isEmailVerified() ? "Your email is verified." :
-                            "MEDORA has not received verification yet. Open the email link, then check again.");
+            if (refreshed != null && refreshed.isEmailVerified()) {
+                // Force-refresh ID token so Firestore security rules immediately see email_verified == true.
+                refreshed.getIdToken(true).addOnCompleteListener(ignored ->
+                        callback.complete(true, "Your email is verified."));
+            } else {
+                callback.complete(false,
+                        "MEDORA has not received verification yet. Open the email link, then check again.");
+            }
         });
     }
 

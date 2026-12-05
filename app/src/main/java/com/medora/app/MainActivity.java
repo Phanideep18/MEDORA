@@ -22,8 +22,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.window.OnBackInvokedCallback;
-import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -34,14 +32,18 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
 import com.medora.app.auth.AuthActivity;
 import com.medora.app.auth.FirebaseAuthRepository;
 import com.medora.app.data.MedoraAppInitializer;
+import com.medora.app.data.cloud.CaregiverConnectRepository;
 import com.medora.app.data.cloud.FirestoreSyncRepository;
+import com.medora.app.domain.AccountStorageKey;
 import com.medora.app.domain.AuthLaunchRouter;
+import com.medora.app.domain.CaregiverInviteValidator;
 import com.medora.app.ui.MedoraLoadingActivity;
 import com.medora.app.data.room.DoseOccurrenceEntity;
 import com.medora.app.data.export.DoseHistoryPdfExporter;
@@ -93,6 +95,7 @@ import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /** Native, accessible MEDORA shell. Data and calculations stay in Room/core repositories. */
 public final class MainActivity extends Activity {
@@ -107,6 +110,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<LocalTime> formTimes = new ArrayList<>();
     private MedoraThemeTokens ui;
+    private String activeUid;
     private MedoraDatabase database;
     private MedicationDao dao;
     private FrameLayout host;
@@ -128,18 +132,27 @@ public final class MainActivity extends Activity {
     private String selectedOccurrenceId;
     private String editingMedicationId;
     private boolean exactAlarmReceiverRegistered;
-    private boolean backCallbackRegistered;
-    private final OnBackInvokedCallback backInvokedCallback = this::handleSystemBack;
+    @Nullable private Object backInvokedCallback;
     private boolean simpleView;
+    private boolean skipNextResumeRefresh;
     private FirebaseAuthRepository firebaseAuthRepository;
     private FirestoreSyncRepository firestoreSyncRepository;
+    private CaregiverConnectRepository caregiverConnectRepository;
+    private CaregiverConnectRepository.Overview caregiverOverview;
+    private boolean caregiverLoading;
+    private String caregiverNotice;
+    private String caregiverEmailDraft = "";
+    private boolean caregiverConsentChecked;
+    private CaregiverConnectRepository.Connection selectedCaregiverConnection;
+    private CaregiverConnectRepository.DashboardResult caregiverDashboardResult;
+    private boolean caregiverDashboardLoading;
     private boolean cloudSyncInProgress;
     private boolean authRedirecting;
     private boolean liveRefreshReceiverRegistered;
     private final android.os.Handler dueRefreshHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final BroadcastReceiver liveRefreshReceiver = new BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            if (dao != null && "home".equals(screen) && !isFinishing() && !isDestroyed()) {
+            if (dao != null && "home".equals(screen) && isUiActive()) {
                 refreshData(false);
             }
         }
@@ -153,7 +166,10 @@ public final class MainActivity extends Activity {
     private float textScale = 1.0f;
     private final BroadcastReceiver exactAlarmStateReceiver = new BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            if (AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(intent.getAction())) refreshData();
+            if (dao != null && isUiActive()
+                    && AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(intent.getAction())) {
+                refreshData();
+            }
         }
     };
     private String formDosageForm = "Tablet";
@@ -184,10 +200,16 @@ public final class MainActivity extends Activity {
         host = findViewById(R.id.screen_host);
         navigation = findViewById(R.id.bottom_navigation);
         navDivider = findViewById(R.id.nav_divider);
-        database = MedoraDatabaseProvider.get(this);
+        FirebaseUser currentUser = authRepository().currentUser();
+        if (currentUser == null) {
+            redirectToAuth(null);
+            return;
+        }
+        activeUid = currentUser.getUid();
+        database = MedoraDatabaseProvider.get(this, activeUid);
         dao = database.medicationDao();
-        simpleView = getPreferences(MODE_PRIVATE).getBoolean("simple_view", false);
-        textScale = getPreferences(MODE_PRIVATE).getFloat("text_scale", 1.0f);
+        simpleView = uiPrefs().getBoolean("simple_view", false);
+        textScale = uiPrefs().getFloat("text_scale", 1.0f);
         ReminderReceiver.ensureChannel(this);
         IntentFilter exactFilter = new IntentFilter(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(exactAlarmStateReceiver, exactFilter, RECEIVER_NOT_EXPORTED);
@@ -196,10 +218,9 @@ public final class MainActivity extends Activity {
         applyLaunchIntent(getIntent());
         buildNavigation();
         if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backInvokedCallback);
-            backCallbackRegistered = true;
+            backInvokedCallback = BackApi33.register(this, this::handleSystemBack);
         }
+        skipNextResumeRefresh = true;
         refreshData();
     }
 
@@ -273,11 +294,13 @@ public final class MainActivity extends Activity {
     }
 
     private void redirectToLoading() {
-        if (authRedirecting || isFinishing()) return;
+        if (authRedirecting || isFinishing() || isDestroyed()) return;
         authRedirecting = true;
         Intent next = new Intent(this, MedoraLoadingActivity.class);
         String occurrenceId = getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
         if (occurrenceId != null) next.putExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID, occurrenceId);
+        String refillMedId = getIntent().getStringExtra(RefillReminderReceiver.EXTRA_MEDICATION_ID);
+        if (refillMedId != null) next.putExtra(RefillReminderReceiver.EXTRA_MEDICATION_ID, refillMedId);
         String notice = getIntent().getStringExtra(AuthActivity.EXTRA_ACCOUNT_NOTICE);
         if (notice != null) next.putExtra(AuthActivity.EXTRA_ACCOUNT_NOTICE, notice);
         next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -286,7 +309,7 @@ public final class MainActivity extends Activity {
     }
 
     private void redirectToAuth(@Nullable String notice) {
-        if (authRedirecting || isFinishing()) return;
+        if (authRedirecting || isFinishing() || isDestroyed()) return;
         authRedirecting = true;
         Intent authIntent = new Intent(this, AuthActivity.class);
         String occurrenceId = getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
@@ -298,19 +321,78 @@ public final class MainActivity extends Activity {
     }
 
     private void performSignOut(String notice) {
+        final String outgoingUid = activeUid;
+        final MedicationDao outgoingDao = dao;
         authRepository().removeAuthStateListener(authStateListener);
         authRepository().signOut();
         MedoraAppInitializer.reset();
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        if (nm != null) nm.cancelAll();
+        final android.content.Context appCtx = getApplicationContext();
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                if (outgoingUid != null && outgoingDao != null) {
+                    ReminderScheduler.cancelAllForUser(appCtx, outgoingUid, outgoingDao);
+                    RefillReminderScheduler.cancelAllForUser(appCtx, outgoingUid, outgoingDao);
+                }
+            } catch (RuntimeException ignored) {
+            } finally {
+                MedoraDatabaseProvider.closeIfMatching(outgoingUid);
+            }
+        });
+        snapshot = new Snapshot();
+        calendarDayTimeline = null;
+        calendarWeekSummaries = new HashMap<>();
+        selectedMedicationId = null;
+        selectedOccurrenceId = null;
+        editingMedicationId = null;
+        accountNotice = null;
+        firestoreSyncRepository = null;
+        caregiverOverview = null;
+        selectedCaregiverConnection = null;
+        caregiverDashboardResult = null;
+        caregiverNotice = null;
+        caregiverEmailDraft = "";
+        caregiverConsentChecked = false;
         redirectToAuth(notice);
+    }
+
+    private android.content.SharedPreferences uiPrefs() {
+        return getSharedPreferences(AccountStorageKey.uiPrefsName(activeUid), MODE_PRIVATE);
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
-        if (exactAlarmReceiverRegistered) unregisterReceiver(exactAlarmStateReceiver);
-        if (Build.VERSION.SDK_INT >= 33 && backCallbackRegistered) {
-            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
+        if (exactAlarmReceiverRegistered) {
+            unregisterReceiver(exactAlarmStateReceiver);
+            exactAlarmReceiverRegistered = false;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && backInvokedCallback != null) {
+            BackApi33.unregister(this, backInvokedCallback);
+            backInvokedCallback = null;
         }
         io.shutdown();
+    }
+
+    private boolean isUiActive() {
+        return !isFinishing() && !isDestroyed() && !authRedirecting && !io.isShutdown();
+    }
+
+    private void runIo(Runnable task) {
+        if (!isUiActive()) return;
+        try {
+            io.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Activity is tearing down; drop late background work safely.
+        }
+    }
+
+    private void postUi(Runnable action) {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed() && !authRedirecting) {
+                action.run();
+            }
+        });
     }
 
     @Override public void onBackPressed() {
@@ -344,7 +426,11 @@ public final class MainActivity extends Activity {
                 break;
             case "archived":
             case "caregiver-preview":
+            case "caregiver-connect":
                 screen = "profile";
+                break;
+            case "caregiver-dashboard":
+                screen = "caregiver-connect";
                 break;
             case "stock":
                 screen = stockReturnScreen;
@@ -363,6 +449,10 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (!ensureAuthenticatedEntry()) return;
+        if (skipNextResumeRefresh) {
+            skipNextResumeRefresh = false;
+            return;
+        }
         if (dao != null) refreshData();
     }
 
@@ -378,7 +468,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             String medicationId = selectedMedicationId;
-            io.execute(() -> {
+            runIo(() -> {
                 MedicationEntity med = dao.medication(medicationId);
                 if (med == null) return;
                 Uri previous = med.prescriptionImageUri == null ? null : Uri.parse(med.prescriptionImageUri);
@@ -389,7 +479,7 @@ public final class MainActivity extends Activity {
                     try { getContentResolver().releasePersistableUriPermission(previous, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
                     catch (SecurityException ignored) { }
                 }
-                runOnUiThread(() -> { refreshData(); Toast.makeText(this, "Prescription image linked on this device.", Toast.LENGTH_LONG).show(); });
+                postUi(() -> { refreshData(); Toast.makeText(this, "Prescription image linked on this device.", Toast.LENGTH_LONG).show(); });
             });
             return;
         }
@@ -407,13 +497,13 @@ public final class MainActivity extends Activity {
             List<MedicationAdherenceBreakdown> breakdowns = new ArrayList<>(is30 ? snapshot.monthBreakdowns : snapshot.weekBreakdowns);
             List<AdherenceReportInsight> insights = AdherenceReportBuilder.generateInsights(
                     summary, prevSummary, insightsPeriodDays, breakdowns);
-            io.execute(() -> {
+            runIo(() -> {
                 try {
                     DoseHistoryPdfExporter.exportAdherenceReport(
                             getApplicationContext(), destination, periodLabel, dateRange, summary, breakdowns, insights);
-                    runOnUiThread(() -> Toast.makeText(this, "Adherence report PDF saved.", Toast.LENGTH_LONG).show());
+                    postUi(() -> Toast.makeText(this, "Adherence report PDF saved.", Toast.LENGTH_LONG).show());
                 } catch (Exception failure) {
-                    runOnUiThread(() -> Toast.makeText(this, "Could not save the PDF. Choose another location and try again.", Toast.LENGTH_LONG).show());
+                    postUi(() -> Toast.makeText(this, "Could not save the PDF. Choose another location and try again.", Toast.LENGTH_LONG).show());
                 }
             });
             return;
@@ -423,12 +513,12 @@ public final class MainActivity extends Activity {
         if (medication == null) return;
         Uri destination = data.getData();
         List<DoseOccurrenceEntity> records = new ArrayList<>(snapshot.history.getOrDefault(medication.medicationId, Collections.emptyList()));
-        io.execute(() -> {
+        runIo(() -> {
             try {
                 DoseHistoryPdfExporter.export(getApplicationContext(), destination, medication, records);
-                runOnUiThread(() -> Toast.makeText(this, "Dose history PDF saved.", Toast.LENGTH_LONG).show());
+                postUi(() -> Toast.makeText(this, "Dose history PDF saved.", Toast.LENGTH_LONG).show());
             } catch (Exception failure) {
-                runOnUiThread(() -> Toast.makeText(this, "Could not save the PDF. Choose another location and try again.", Toast.LENGTH_LONG).show());
+                postUi(() -> Toast.makeText(this, "Could not save the PDF. Choose another location and try again.", Toast.LENGTH_LONG).show());
             }
         });
     }
@@ -474,11 +564,12 @@ public final class MainActivity extends Activity {
     private void refreshData() { refreshData(true); }
 
     private void refreshData(boolean allowAutomaticCloudSync) {
+        if (!isUiActive() || dao == null) return;
         if (authRepository().currentUser() == null) {
             redirectToAuth(null);
             return;
         }
-        io.execute(() -> {
+        runIo(() -> {
             LocalDate today = LocalDate.now();
             ZoneId zone = ZoneId.systemDefault();
             long now = System.currentTimeMillis();
@@ -527,7 +618,7 @@ public final class MainActivity extends Activity {
             loaded.upcomingOccurrences = dao.plannedOccurrences(dayStart, alarmHorizon);
             for (DoseOccurrenceEntity occurrence : loaded.upcomingOccurrences) {
                 MedicationEntity med = medsById.get(occurrence.medicationId);
-                if (med != null && med.remindersEnabled) ReminderScheduler.schedule(getApplicationContext(), occurrence, med);
+                if (med != null && med.remindersEnabled) ReminderScheduler.schedule(getApplicationContext(), activeUid, occurrence, med);
                 if (loaded.nextScheduledOccurrence == null && occurrence.scheduledAtEpochMs >= now
                         && DoseStatus.UNCONFIRMED.name().equals(occurrence.status)) {
                     loaded.nextScheduledOccurrence = occurrence;
@@ -579,7 +670,7 @@ public final class MainActivity extends Activity {
             LocalDate calWeekStart = calDate.with(java.time.DayOfWeek.MONDAY);
             RoomCalendarRepository.DayTimeline calTimeline = calendarRepo.loadDay(calDate, zone, now);
             Map<LocalDate, MedicationCalendarBuilder.DaySummary> calWeek = calendarRepo.loadWeekSummaries(calWeekStart, zone, now);
-            runOnUiThread(() -> {
+            postUi(() -> {
                 if (authRepository().currentUser() == null) {
                     redirectToAuth(null);
                     return;
@@ -588,10 +679,8 @@ public final class MainActivity extends Activity {
                 calendarDayTimeline = calTimeline;
                 calendarWeekSummaries = calWeek;
                 calendarLoading = false;
-                if (!isFinishing()) {
-                    render();
-                    if (allowAutomaticCloudSync) syncCloudIfLinked();
-                }
+                render();
+                if (allowAutomaticCloudSync) syncCloudIfLinked();
             });
         });
     }
@@ -612,6 +701,8 @@ public final class MainActivity extends Activity {
             case "help": showHelp(); break;
             case "onboarding": showOnboarding(); break;
             case "caregiver-preview": showCaregiverPreview(); break;
+            case "caregiver-connect": showCaregiverConnect(); break;
+            case "caregiver-dashboard": showCaregiverDashboard(); break;
             case "stock": showStockReview(); break;
             case "calendar": showCalendar(); break;
             case "form": showForm(); break;
@@ -652,7 +743,7 @@ public final class MainActivity extends Activity {
                 () -> setTextScale(1.25f));
         infoCard(page, "Reminders are optional", "MEDORA will explain notification access if you turn reminders on. You can continue without reminders.");
         actionButton(page, "Continue", true, () -> {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("setup_complete", true).apply();
+            uiPrefs().edit().putBoolean("setup_complete", true).apply();
             screen = "home";
             render();
         });
@@ -660,7 +751,7 @@ public final class MainActivity extends Activity {
 
     private void setTextScale(float scale) {
         textScale = scale;
-        getPreferences(MODE_PRIVATE).edit().putFloat("text_scale", scale).apply();
+        uiPrefs().edit().putFloat("text_scale", scale).apply();
         render();
     }
 
@@ -882,8 +973,8 @@ public final class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                && !getPreferences(MODE_PRIVATE).getBoolean("asked_post_notifications", false)) {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("asked_post_notifications", true).apply();
+                && !uiPrefs().getBoolean("asked_post_notifications", false)) {
+            uiPrefs().edit().putBoolean("asked_post_notifications", true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_POST_NOTIFICATIONS);
             return;
         }
@@ -1119,11 +1210,11 @@ public final class MainActivity extends Activity {
                 return;
             }
             dialog.dismiss();
-            io.execute(() -> {
+            runIo(() -> {
                 new RoomStockRepository(dao).updateManualCount(
                         medication.medicationId, parsed, "Updated count on hand",
                         System.currentTimeMillis(), ZoneId.systemDefault());
-                runOnUiThread(() -> refreshData());
+                postUi(this::refreshData);
             });
         }));
         dialog.show();
@@ -1195,14 +1286,14 @@ public final class MainActivity extends Activity {
             }
             dialog.dismiss();
             boolean scheduleReminder = dailyUnits > 0 && medication.endDateEpochDay == null && autoRemind.isChecked();
-            io.execute(() -> {
+            runIo(() -> {
                 long now = System.currentTimeMillis();
                 ZoneId zone = ZoneId.systemDefault();
                 RoomStockRepository stockRepo = new RoomStockRepository(dao);
                 MedicationEntity updated = stockRepo.recordRefill(
                         medication.medicationId, added, null, "Refill +" + added + " " + unit, now, zone);
                 if (updated != null) {
-                    RefillReminderScheduler.cancel(getApplicationContext(), updated.medicationId);
+                    RefillReminderScheduler.cancel(getApplicationContext(), activeUid, updated.medicationId);
                     if (scheduleReminder) {
                         RoomStockRepository.StockSummary post = stockRepo.computeForMedication(
                                 updated, dao.activeSchedules(updated.medicationId), now, zone);
@@ -1213,12 +1304,12 @@ public final class MainActivity extends Activity {
                                 updated.refillReminderAtEpochMs = at;
                                 updated.updatedAtEpochMs = now;
                                 dao.updateMedication(updated);
-                                RefillReminderScheduler.schedule(getApplicationContext(), updated.medicationId, at);
+                                RefillReminderScheduler.schedule(getApplicationContext(), activeUid, updated.medicationId, at);
                             }
                         }
                     }
                 }
-                runOnUiThread(() -> {
+                postUi(() -> {
                     Toast.makeText(this, "Added " + added + " " + unit + " to stock.", Toast.LENGTH_SHORT).show();
                     refreshData();
                 });
@@ -1534,15 +1625,14 @@ public final class MainActivity extends Activity {
         selectedCalendarDate = date;
         calendarLoading = true;
         render();
-        io.execute(() -> {
+        runIo(() -> {
             long now = System.currentTimeMillis();
             ZoneId zone = ZoneId.systemDefault();
             RoomCalendarRepository repo = new RoomCalendarRepository(dao);
             RoomCalendarRepository.DayTimeline timeline = repo.loadDay(date, zone, now);
             LocalDate weekStart = date.with(java.time.DayOfWeek.MONDAY);
             Map<LocalDate, MedicationCalendarBuilder.DaySummary> week = repo.loadWeekSummaries(weekStart, zone, now);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
+            postUi(() -> {
                 if (!date.equals(selectedCalendarDate)) return;
                 calendarDayTimeline = timeline;
                 calendarWeekSummaries = week;
@@ -2081,18 +2171,28 @@ public final class MainActivity extends Activity {
         simpleSwitch.setOnCheckedChangeListener((button, checked) -> {
             simpleView = checked;
             button.setText(checked ? "On" : "Off");
-            getPreferences(MODE_PRIVATE).edit().putBoolean("simple_view", checked).apply();
+            uiPrefs().edit().putBoolean("simple_view", checked).apply();
             render();
         });
         actionButton(page, "Review stock", false, () -> { stockReturnScreen = "profile"; screen = "stock"; render(); });
-        infoCard(page, "Caregiver sharing", "Sharing is not enabled. MEDORA will require verified accounts and secure server permissions before any information can be shared. The planned shared view is a weekly summary only.");
+        int pendingInvites = caregiverOverview == null ? 0 : caregiverOverview.incomingInvitations.size();
+        if (accountUser.isEmailVerified() && caregiverOverview == null && !caregiverLoading) {
+            refreshCaregiverOverviewQuietly();
+        }
+        infoCard(page, "Caregiver Connect", pendingInvites > 0
+                ? "You have " + pendingInvites + (pendingInvites == 1 ? " pending caregiver invitation" : " pending caregiver invitations")
+                        + " waiting for your response inside MEDORA."
+                : "Share a read-only weekly adherence summary with a trusted caregiver using verified accounts, or accept in-app invitations from patients.");
+        actionButton(page, pendingInvites > 0
+                ? "Caregiver Connect (" + pendingInvites + " pending)"
+                : "Caregiver Connect", true, this::openCaregiverConnect);
         actionButton(page, "Preview weekly summary", false, () -> { screen = "caregiver-preview"; render(); });
         AlarmManager alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
         boolean exact = Build.VERSION.SDK_INT < 31 || (alarmManager != null && alarmManager.canScheduleExactAlarms());
         android.app.NotificationManager notificationManager = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         boolean notifications = notificationManager == null || notificationManager.areNotificationsEnabled();
         infoCard(page, "Reminders", ReminderStatusMessage.forPermissions(exact, notifications));
-        infoCard(page, "Your privacy", "Your dose records stay on this device unless you link a verified Firebase account. Caregiver sharing is separate and is not enabled.");
+        infoCard(page, "Your privacy", "Your dose records stay on this device unless you link a verified Firebase account. Caregiver access is strictly opt-in, UID-verified, and limited to your weekly adherence summary.");
         actionButton(page, "Archived medicines", false, () -> { screen = "archived"; render(); });
     }
 
@@ -2102,8 +2202,15 @@ public final class MainActivity extends Activity {
     }
 
     private FirestoreSyncRepository firestoreSyncRepository() {
-        if (firestoreSyncRepository == null) firestoreSyncRepository = new FirestoreSyncRepository(getApplicationContext());
+        if (firestoreSyncRepository == null || !activeUid.equals(firestoreSyncRepository.accountUid())) {
+            firestoreSyncRepository = new FirestoreSyncRepository(getApplicationContext(), activeUid);
+        }
         return firestoreSyncRepository;
+    }
+
+    private CaregiverConnectRepository caregiverConnectRepository() {
+        if (caregiverConnectRepository == null) caregiverConnectRepository = new CaregiverConnectRepository();
+        return caregiverConnectRepository;
     }
 
     private void showAccount() {
@@ -2137,12 +2244,10 @@ public final class MainActivity extends Activity {
             }
         } else {
             infoCard(page, "Verify your email", "Open the verification link sent to " + value(user.getEmail()) + ". Email verification is required before cloud features can be enabled.");
-            actionButton(page, "Resend verification email", true, () -> auth.resendVerification((ok, message) -> {
-                runOnUiThread(() -> { accountNotice = message; render(); });
-            }));
-            actionButton(page, "I verified my email · Check status", false, () -> auth.refreshVerification((ok, message) -> {
-                runOnUiThread(() -> { accountNotice = message; render(); });
-            }));
+            actionButton(page, "Resend verification email", true, () -> auth.resendVerification((ok, message) ->
+                    postUi(() -> { accountNotice = message; render(); })));
+            actionButton(page, "I verified my email · Check status", false, () -> auth.refreshVerification((ok, message) ->
+                    postUi(() -> { accountNotice = message; render(); })));
         }
         actionButton(page, "Sign out", false,
                 () -> performSignOut("You have signed out. Sign in again to access your MEDORA routine."));
@@ -2157,14 +2262,17 @@ public final class MainActivity extends Activity {
     }
 
     private void startCloudSync(@Nullable FirebaseUser user, boolean allowFirstLink) {
-        if (cloudSyncInProgress) return;
+        if (cloudSyncInProgress || !isUiActive()) return;
         cloudSyncInProgress = true;
         accountNotice = "Syncing your MEDORA data. Your on-device copy remains available.";
         if ("account".equals(screen)) render();
         FirestoreSyncRepository repository = firestoreSyncRepository();
-        io.execute(() -> {
+        runIo(() -> {
             FirestoreSyncRepository.Result result = repository.sync(user, dao, allowFirstLink);
-            runOnUiThread(() -> {
+            if (result.state == FirestoreSyncRepository.State.SYNCED) {
+                publishWeeklySummarySnapshot(user);
+            }
+            postUi(() -> {
                 cloudSyncInProgress = false;
                 accountNotice = result.message;
                 refreshData(false);
@@ -2173,21 +2281,48 @@ public final class MainActivity extends Activity {
     }
 
     private void syncCloudIfLinked() {
-        if (cloudSyncInProgress) return;
+        if (cloudSyncInProgress || !isUiActive()) return;
         FirebaseUser user = authRepository().currentUser();
         if (user == null || !user.isEmailVerified()) return;
         FirestoreSyncRepository repository = firestoreSyncRepository();
         if (!repository.isConfigured() || !user.getUid().equals(repository.linkedUid())) return;
         cloudSyncInProgress = true;
-        io.execute(() -> {
+        runIo(() -> {
             FirestoreSyncRepository.Result result = repository.sync(user, dao, false);
-            runOnUiThread(() -> {
+            if (result.state == FirestoreSyncRepository.State.SYNCED) {
+                publishWeeklySummarySnapshot(user);
+            }
+            postUi(() -> {
                 cloudSyncInProgress = false;
                 accountNotice = result.message;
                 if (result.state == FirestoreSyncRepository.State.SYNCED) refreshData(false);
                 else if ("account".equals(screen)) render();
             });
         });
+    }
+
+    private void publishWeeklySummarySnapshot(@Nullable FirebaseUser user) {
+        if (user == null || !user.isEmailVerified()) return;
+        LocalDate today = LocalDate.now();
+        LocalDate weekStart = today.minusDays(6);
+        ZoneId zone = ZoneId.systemDefault();
+        Instant nowInstant = Instant.now();
+        RoomDoseOutcomeRepository doseOutcomes = new RoomDoseOutcomeRepository(dao);
+        AdherenceSummary summary = doseOutcomes.summarize(
+                weekStart.atStartOfDay(zone).toInstant(),
+                today.plusDays(1).atStartOfDay(zone).toInstant(),
+                nowInstant);
+        List<CaregiverConnectRepository.DayTrendPoint> trend = new ArrayList<>();
+        DateTimeFormatter dayFmt = DateTimeFormatter.ofPattern("EEE", Locale.getDefault());
+        for (int offset = 6; offset >= 0; offset--) {
+            LocalDate d = today.minusDays(offset);
+            AdherenceSummary ds = doseOutcomes.summarize(
+                    d.atStartOfDay(zone).toInstant(),
+                    d.plusDays(1).atStartOfDay(zone).toInstant(),
+                    nowInstant);
+            trend.add(new CaregiverConnectRepository.DayTrendPoint(d.format(dayFmt), ds.getTaken(), ds.getEligibleDue()));
+        }
+        caregiverConnectRepository().publishSummaryForActiveConnections(user, summary, trend, weekStart, today);
     }
 
     private void showHelp() {
@@ -2242,6 +2377,485 @@ public final class MainActivity extends Activity {
         infoCard(page, "What this means", "These are dose outcomes you reported. They do not verify that medicine was taken. Not recorded remains unknown.");
         infoCard(page, "Privacy", "This preview stays on this device until you choose to share it. It contains weekly totals only, without medicine names or scheduled times.");
         actionButton(page, "Share weekly summary", true, this::shareWeeklySummary);
+    }
+
+    private void openCaregiverConnect() {
+        caregiverNotice = null;
+        screen = "caregiver-connect";
+        refreshCaregiverOverview(true);
+    }
+
+    private void refreshCaregiverOverviewQuietly() {
+        FirebaseUser user = authRepository().currentUser();
+        if (user == null || !user.isEmailVerified() || caregiverLoading) return;
+        caregiverLoading = true;
+        runIo(() -> {
+            CaregiverConnectRepository.Overview loaded = caregiverConnectRepository().loadOverview(user);
+            postUi(() -> {
+                if (loaded.success) caregiverOverview = loaded;
+                caregiverLoading = false;
+                if ("profile".equals(screen) && loaded.success && !loaded.incomingInvitations.isEmpty()) {
+                    render();
+                }
+            });
+        });
+    }
+
+    private void refreshCaregiverOverview(boolean publishSummary) {
+        FirebaseUser user = authRepository().currentUser();
+        if (user == null || !user.isEmailVerified()) {
+            caregiverLoading = false;
+            render();
+            return;
+        }
+        caregiverLoading = true;
+        render();
+        runIo(() -> {
+            if (publishSummary) publishWeeklySummarySnapshot(user);
+            CaregiverConnectRepository.Overview loaded = caregiverConnectRepository().loadOverview(user);
+            postUi(() -> {
+                caregiverOverview = loaded;
+                caregiverLoading = false;
+                if (!loaded.success && loaded.message != null && !loaded.message.isEmpty()) {
+                    caregiverNotice = loaded.message;
+                }
+                if ("caregiver-connect".equals(screen)) render();
+            });
+        });
+    }
+
+    private void showCaregiverConnect() {
+        LinearLayout page = beginScreen("CAREGIVER CONNECT", "Caregiver Connect",
+                "Share a read-only weekly adherence summary with a trusted caregiver, or view patients connected with you.");
+        actionButton(page, "‹  Back to profile", false, () -> { screen = "profile"; render(); });
+
+        FirebaseUser user = authRepository().currentUser();
+        if (user == null) {
+            redirectToAuth(null);
+            return;
+        }
+        if (!caregiverConnectRepository().isConfigured()) {
+            infoCard(page, "Firestore unavailable", "Check your Firebase configuration before using Caregiver Connect.");
+            return;
+        }
+        if (!user.isEmailVerified()) {
+            infoCard(page, "Verify your email first",
+                    "Caregiver Connect requires a verified email address for both patient and caregiver accounts.");
+            actionButton(page, "Open Firebase account", true, () -> { screen = "account"; render(); });
+            return;
+        }
+
+        actionButton(page, caregiverLoading ? "Refreshing connections…" : "Refresh connections", false,
+                () -> {
+                    caregiverNotice = null;
+                    refreshCaregiverOverview(true);
+                });
+
+        if (caregiverNotice != null && !caregiverNotice.trim().isEmpty()) {
+            infoCard(page, "Caregiver Connect update", caregiverNotice);
+        }
+
+        CaregiverConnectRepository.Overview overview = caregiverOverview;
+        if (caregiverLoading && overview == null) {
+            infoCard(page, "Loading Caregiver Connect", "Checking invitations and active caregiver connections…");
+            return;
+        }
+
+        boolean hasIncoming = overview != null && !overview.incomingInvitations.isEmpty();
+        if (hasIncoming) {
+            sectionHeading(page, "PENDING INVITATIONS FOR YOU", null);
+            renderIncomingInvitations(page, overview);
+        }
+
+        // Section 1: Patient -> Share weekly summary
+        sectionHeading(page, "SHARE WITH A CAREGIVER", null);
+
+        if (overview != null && !overview.patientConnections.isEmpty()) {
+            for (CaregiverConnectRepository.Connection conn : overview.patientConnections) {
+                LinearLayout card = whiteCard(page);
+                LinearLayout head = horizontal();
+                head.addView(text(conn.caregiverEmail, 16, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+                statusPill(head, "Connected", ui.mint, ui.deepForest);
+                add(card, head, 0, dp(6));
+                add(card, text("Read-only weekly adherence summary shared. No medication names, dosages, or prescription images are shared.",
+                        13, ui.textSecondary, false), 0, dp(10));
+                actionButton(card, "Update shared summary now", false, () -> {
+                    caregiverLoading = true;
+                    caregiverNotice = "Updating shared weekly summary…";
+                    render();
+                    runIo(() -> {
+                        publishWeeklySummarySnapshot(user);
+                        CaregiverConnectRepository.Overview next = caregiverConnectRepository().loadOverview(user);
+                        postUi(() -> {
+                            caregiverLoading = false;
+                            caregiverOverview = next;
+                            caregiverNotice = "Shared weekly summary updated.";
+                            if ("caregiver-connect".equals(screen)) render();
+                        });
+                    });
+                });
+                actionButton(card, "Revoke caregiver access", false,
+                        () -> confirmRevokePatientAccess(conn, null));
+            }
+        }
+
+        if (overview != null && !overview.sentInvitations.isEmpty()) {
+            LinearLayout sentCard = whiteCard(page);
+            add(sentCard, text("Sent invitations", 16, ui.deepForest, true), 0, dp(8));
+            for (int i = 0; i < overview.sentInvitations.size(); i++) {
+                CaregiverConnectRepository.Invitation inv = overview.sentInvitations.get(i);
+                if (i > 0) addHairline(sentCard);
+                LinearLayout row = horizontal();
+                row.addView(text(inv.caregiverEmail, 14, ui.textPrimary, true), new LinearLayout.LayoutParams(0, -2, 1));
+                statusPill(row, inviteStatusLabel(inv.status), inviteStatusBg(inv.status), inviteStatusFg(inv.status));
+                add(sentCard, row, 0, dp(4));
+                String dateStr = Instant.ofEpochMilli(inv.updatedAtEpochMs > 0 ? inv.updatedAtEpochMs : inv.createdAtEpochMs)
+                        .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()));
+                add(sentCard, text("Updated " + dateStr, 12, ui.textMuted, false), 0, dp(6));
+                if (CaregiverInviteValidator.STATUS_PENDING.equals(inv.status)
+                        || CaregiverInviteValidator.STATUS_ACCEPTED.equals(inv.status)) {
+                    String actionLbl = CaregiverInviteValidator.STATUS_PENDING.equals(inv.status)
+                            ? "Cancel invitation" : "Revoke access";
+                    actionButton(sentCard, actionLbl, false, () -> confirmRevokePatientAccess(null, inv));
+                }
+            }
+        }
+
+        LinearLayout inviteCard = whiteCard(page);
+        add(inviteCard, text("Invite a caregiver", 17, ui.deepForest, true), 0, dp(6));
+        add(inviteCard, text("Enter the verified email of a MEDORA account you trust. No email is sent — the invitation appears directly in their MEDORA app under Profile → Caregiver Connect.",
+                13, ui.textSecondary, false), 0, dp(8));
+        EditText emailInput = formField(inviteCard, "Caregiver's registered email", "caregiver@example.com",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, caregiverEmailDraft);
+        emailInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { caregiverEmailDraft = s.toString(); }
+            @Override public void afterTextChanged(Editable s) { }
+        });
+
+        LinearLayout consentBox = vertical();
+        consentBox.setPadding(dp(12), dp(12), dp(12), dp(12));
+        consentBox.setBackground(round(ui.softSage, 14));
+        add(consentBox, text("What will be shared", 14, ui.deepForest, true), 0, dp(4));
+        add(consentBox, text("Only your 7-day totals (eligible doses, Taken, Did not take, Not recorded, recording coverage, recorded adherence, 7-day bar counts) and your display name. Medication names, schedules, dosages, stock, and prescription photos are never shared.",
+                13, ui.textSecondary, false), 0, dp(8));
+        Switch consentSwitch = new Switch(this);
+        consentSwitch.setText("I confirm sharing my weekly adherence summary");
+        consentSwitch.setTextSize(14 * textScale);
+        consentSwitch.setMinHeight(dp(48));
+        consentSwitch.setChecked(caregiverConsentChecked);
+        consentSwitch.setOnCheckedChangeListener((b, checked) -> caregiverConsentChecked = checked);
+        consentBox.addView(consentSwitch, matchWrap());
+        add(inviteCard, consentBox, 0, dp(10));
+
+        actionButton(inviteCard, "Send invitation", true, () -> {
+            String raw = emailInput.getText().toString().trim();
+            sendCaregiverInvite(raw, consentSwitch.isChecked());
+        });
+
+        // Section 2: Caregiver -> Incoming invitations & connected patients
+        sectionHeading(page, "AS A CAREGIVER", null);
+
+        if (!hasIncoming) {
+            infoCard(page, "No pending invitations",
+                    "In-app caregiver invitations sent to " + value(user.getEmail()) + " will appear here to accept or decline.");
+        }
+
+        if (overview != null && !overview.caregiverConnections.isEmpty()) {
+            for (CaregiverConnectRepository.Connection conn : overview.caregiverConnections) {
+                LinearLayout card = whiteCard(page);
+                LinearLayout head = horizontal();
+                head.addView(text(conn.patientDisplayName, 17, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+                statusPill(head, "Read-only", ui.mint, ui.deepForest);
+                add(card, head, 0, dp(6));
+                add(card, text("Connected patient · Weekly adherence summary only.", 13, ui.textSecondary, false), 0, dp(10));
+                actionButton(card, "Open caregiver dashboard", true, () -> openCaregiverDashboard(conn));
+                actionButton(card, "Disconnect", false, () -> confirmDisconnectCaregiver(conn));
+            }
+        } else {
+            infoCard(page, "No connected patients", "Accept an invitation above to open a patient's read-only weekly summary dashboard.");
+        }
+    }
+
+    private void renderIncomingInvitations(LinearLayout page, CaregiverConnectRepository.Overview overview) {
+        for (CaregiverConnectRepository.Invitation inv : overview.incomingInvitations) {
+            LinearLayout card = whiteCard(page);
+            LinearLayout head = horizontal();
+            head.addView(text(inv.patientDisplayName, 17, ui.deepForest, true), new LinearLayout.LayoutParams(0, -2, 1));
+            statusPill(head, "Pending", ui.warningSurface, ui.deepForest);
+            add(card, head, 0, dp(6));
+            String fromLine = inv.patientEmail != null && !inv.patientEmail.trim().isEmpty()
+                    ? "From " + inv.patientEmail + " · Read-only weekly adherence summary."
+                    : "Invited " + inv.caregiverEmail + " to view their read-only weekly adherence summary.";
+            add(card, text(fromLine, 13, ui.textSecondary, false), 0, dp(10));
+            LinearLayout btnRow = horizontal();
+            Button acceptBtn = baseButton("Accept", true);
+            acceptBtn.setOnClickListener(v -> respondToCaregiverInvite(inv, true));
+            Button declineBtn = baseButton("Decline", false);
+            declineBtn.setOnClickListener(v -> respondToCaregiverInvite(inv, false));
+            btnRow.addView(acceptBtn, new LinearLayout.LayoutParams(0, dp(48), 1));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            dlp.leftMargin = dp(8);
+            btnRow.addView(declineBtn, dlp);
+            add(card, btnRow, 0, 0);
+        }
+    }
+
+    private void sendCaregiverInvite(String rawEmail, boolean consentConfirmed) {
+        FirebaseUser user = authRepository().currentUser();
+        if (user == null) { redirectToAuth(null); return; }
+        caregiverLoading = true;
+        caregiverNotice = null;
+        render();
+        runIo(() -> {
+            CaregiverConnectRepository.OperationResult res = caregiverConnectRepository()
+                    .sendInvitation(user, rawEmail, consentConfirmed);
+            CaregiverConnectRepository.Overview next = res.success
+                    ? caregiverConnectRepository().loadOverview(user) : caregiverOverview;
+            postUi(() -> {
+                caregiverLoading = false;
+                if (res.success) {
+                    caregiverEmailDraft = "";
+                    caregiverConsentChecked = false;
+                    caregiverOverview = next;
+                }
+                caregiverNotice = res.message;
+                if ("caregiver-connect".equals(screen)) render();
+            });
+        });
+    }
+
+    private void respondToCaregiverInvite(CaregiverConnectRepository.Invitation invitation, boolean accept) {
+        FirebaseUser user = authRepository().currentUser();
+        if (user == null) { redirectToAuth(null); return; }
+        caregiverLoading = true;
+        caregiverNotice = null;
+        render();
+        runIo(() -> {
+            CaregiverConnectRepository.OperationResult res = caregiverConnectRepository()
+                    .respondToInvitation(user, invitation, accept);
+            CaregiverConnectRepository.Overview next = caregiverConnectRepository().loadOverview(user);
+            postUi(() -> {
+                caregiverLoading = false;
+                caregiverOverview = next;
+                caregiverNotice = res.message;
+                if ("caregiver-connect".equals(screen)) render();
+            });
+        });
+    }
+
+    private void confirmRevokePatientAccess(
+            @Nullable CaregiverConnectRepository.Connection connection,
+            @Nullable CaregiverConnectRepository.Invitation invitation) {
+        String targetEmail = connection != null ? connection.caregiverEmail : invitation != null ? invitation.caregiverEmail : "";
+        boolean isCancel = connection == null && invitation != null && CaregiverInviteValidator.STATUS_PENDING.equals(invitation.status);
+        showDesignDialog(
+                isCancel ? "Cancel invitation?" : "Revoke caregiver access?",
+                isCancel
+                        ? "Cancel the pending invitation to " + targetEmail + "?"
+                        : targetEmail + " will immediately lose access to your weekly adherence summary.",
+                isCancel ? "Cancel invitation" : "Revoke access",
+                "Keep",
+                () -> {
+                    FirebaseUser user = authRepository().currentUser();
+                    if (user == null) { redirectToAuth(null); return; }
+                    caregiverLoading = true;
+                    render();
+                    runIo(() -> {
+                        CaregiverConnectRepository.OperationResult res = caregiverConnectRepository()
+                                .revokePatientAccess(user, connection, invitation);
+                        CaregiverConnectRepository.Overview next = caregiverConnectRepository().loadOverview(user);
+                        postUi(() -> {
+                            caregiverLoading = false;
+                            caregiverOverview = next;
+                            caregiverNotice = res.message;
+                            if ("caregiver-connect".equals(screen)) render();
+                        });
+                    });
+                },
+                null);
+    }
+
+    private void confirmDisconnectCaregiver(CaregiverConnectRepository.Connection connection) {
+        showDesignDialog(
+                "Disconnect from " + connection.patientDisplayName + "?",
+                "You will stop seeing this patient's weekly summary unless they invite you again.",
+                "Disconnect",
+                "Cancel",
+                () -> {
+                    FirebaseUser user = authRepository().currentUser();
+                    if (user == null) { redirectToAuth(null); return; }
+                    caregiverLoading = true;
+                    render();
+                    runIo(() -> {
+                        CaregiverConnectRepository.OperationResult res = caregiverConnectRepository()
+                                .disconnectAsCaregiver(user, connection);
+                        CaregiverConnectRepository.Overview next = caregiverConnectRepository().loadOverview(user);
+                        postUi(() -> {
+                            caregiverLoading = false;
+                            caregiverOverview = next;
+                            caregiverNotice = res.message;
+                            if ("caregiver-connect".equals(screen)) render();
+                        });
+                    });
+                },
+                null);
+    }
+
+    private void openCaregiverDashboard(CaregiverConnectRepository.Connection connection) {
+        selectedCaregiverConnection = connection;
+        caregiverDashboardResult = null;
+        caregiverDashboardLoading = true;
+        screen = "caregiver-dashboard";
+        loadCaregiverDashboardData();
+    }
+
+    private void loadCaregiverDashboardData() {
+        FirebaseUser user = authRepository().currentUser();
+        CaregiverConnectRepository.Connection conn = selectedCaregiverConnection;
+        if (user == null || conn == null) {
+            caregiverDashboardLoading = false;
+            render();
+            return;
+        }
+        caregiverDashboardLoading = true;
+        render();
+        runIo(() -> {
+            CaregiverConnectRepository.DashboardResult res = caregiverConnectRepository().loadPatientSummary(user, conn);
+            postUi(() -> {
+                caregiverDashboardResult = res;
+                caregiverDashboardLoading = false;
+                if ("caregiver-dashboard".equals(screen)) render();
+            });
+        });
+    }
+
+    private void showCaregiverDashboard() {
+        CaregiverConnectRepository.Connection conn = selectedCaregiverConnection;
+        String patientTitle = conn != null ? conn.patientDisplayName : "Patient";
+        LinearLayout page = beginScreen("CAREGIVER DASHBOARD", patientTitle,
+                "Read-only weekly medication adherence summary.");
+        actionButton(page, "‹  Back to Caregiver Connect", false, () -> { screen = "caregiver-connect"; render(); });
+        actionButton(page, caregiverDashboardLoading ? "Refreshing summary…" : "Refresh summary", false,
+                this::loadCaregiverDashboardData);
+
+        if (caregiverDashboardLoading && caregiverDashboardResult == null) {
+            infoCard(page, "Loading summary", "Fetching the latest shared weekly summary…");
+            return;
+        }
+
+        CaregiverConnectRepository.DashboardResult res = caregiverDashboardResult;
+        if (res == null) {
+            infoCard(page, "Summary unavailable", "Tap Refresh summary to load the shared weekly summary.");
+            return;
+        }
+        if (res.accessRevoked || !res.success) {
+            infoCard(page, res.accessRevoked ? "Access revoked" : "Could not load summary", res.message);
+            return;
+        }
+        CaregiverConnectRepository.SharedSummary s = res.summary;
+        if (s == null) {
+            infoCard(page, "Waiting for first summary", res.message);
+            return;
+        }
+
+        LinearLayout summaryCard = whiteCard(page);
+        LinearLayout head = horizontal();
+        head.addView(text("WEEKLY ADHERENCE SUMMARY", 13, ui.forestGreen, true), new LinearLayout.LayoutParams(0, -2, 1));
+        statusPill(head, "Read-only", ui.mint, ui.deepForest);
+        add(summaryCard, head, 0, dp(6));
+
+        String periodLabel = s.periodStartIso + " – " + s.periodEndIso;
+        try {
+            LocalDate start = LocalDate.parse(s.periodStartIso);
+            LocalDate end = LocalDate.parse(s.periodEndIso);
+            DateTimeFormatter fmt = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault());
+            periodLabel = start.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) + " – " + end.format(fmt);
+        } catch (RuntimeException ignored) { }
+        add(summaryCard, text("Reporting period: " + periodLabel, 14, ui.textPrimary, true), 0, dp(10));
+
+        AdherenceSummary adherenceSummary = new AdherenceSummary(s.taken, s.markedNotTaken, s.unconfirmed, s.eligibleDue);
+        adherenceProgressBar(summaryCard, adherenceSummary);
+        metricPair(summaryCard, adherenceSummary);
+
+        LinearLayout eligibleRow = horizontal();
+        eligibleRow.setPadding(dp(12), dp(10), dp(12), dp(10));
+        eligibleRow.setBackground(ui.rounded(ui.cream, 14));
+        eligibleRow.addView(text("Scheduled / eligible doses", 14, ui.textPrimary, true), new LinearLayout.LayoutParams(0, -2, 1));
+        eligibleRow.addView(text(String.valueOf(s.eligibleDue), 16, ui.deepForest, true));
+        add(summaryCard, eligibleRow, 0, dp(10));
+
+        compactSummaryPills(summaryCard, adherenceSummary);
+
+        if (s.updatedAtEpochMs > 0) {
+            String updatedAt = Instant.ofEpochMilli(s.updatedAtEpochMs).atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a", Locale.getDefault()));
+            add(summaryCard, text("Last report update: " + updatedAt, 12, ui.textMuted, false), 0, dp(2));
+        }
+
+        if (!s.dailyTrend.isEmpty()) {
+            sectionHeading(page, "WEEKLY TREND", "Taken / scheduled");
+            LinearLayout chartCard = whiteCard(page);
+            LinearLayout barsRow = horizontal();
+            barsRow.setGravity(Gravity.BOTTOM);
+            int maxBarPx = dp(64);
+            for (CaregiverConnectRepository.DayTrendPoint pt : s.dailyTrend) {
+                LinearLayout col = vertical();
+                col.setGravity(Gravity.CENTER_HORIZONTAL);
+                FrameLayout track = new FrameLayout(this);
+                track.setBackground(round(ui.softSage, 8));
+                int fillPx = pt.eligibleDue > 0
+                        ? Math.max(pt.taken > 0 ? dp(8) : 0, Math.round(maxBarPx * (pt.taken / (float) pt.eligibleDue)))
+                        : 0;
+                if (fillPx > 0) {
+                    View fill = new View(this);
+                    fill.setBackground(round(ui.success, 8));
+                    track.addView(fill, new FrameLayout.LayoutParams(-1, fillPx, Gravity.BOTTOM));
+                }
+                col.addView(track, new LinearLayout.LayoutParams(dp(18), maxBarPx));
+                TextView ratio = text(pt.eligibleDue == 0 ? "—" : pt.taken + "/" + pt.eligibleDue,
+                        11, pt.eligibleDue == 0 ? ui.textMuted : ui.textSecondary, false);
+                ratio.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                rlp.topMargin = dp(6);
+                col.addView(ratio, rlp);
+                TextView lbl = text(pt.dayLabel, 12, ui.textPrimary, true);
+                lbl.setGravity(Gravity.CENTER);
+                col.addView(lbl, matchWrap());
+                barsRow.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            add(chartCard, barsRow, 0, dp(4));
+        }
+
+        infoCard(page, "Understanding this summary",
+                "Not recorded does not necessarily mean medication was not taken. "
+                        + "This read-only summary reflects outcomes reported by the patient and does not verify ingestion.");
+        infoCard(page, "Privacy",
+                "Medication names, dosages, schedules, stock counts, and prescription images are kept private and are not visible to caregivers.");
+    }
+
+    private String inviteStatusLabel(String status) {
+        if (CaregiverInviteValidator.STATUS_ACCEPTED.equals(status)) return "Accepted";
+        if (CaregiverInviteValidator.STATUS_REJECTED.equals(status)) return "Declined";
+        if (CaregiverInviteValidator.STATUS_REVOKED.equals(status)) return "Revoked";
+        if (CaregiverInviteValidator.STATUS_EXPIRED.equals(status)) return "Expired";
+        return "Pending";
+    }
+
+    private int inviteStatusBg(String status) {
+        if (CaregiverInviteValidator.STATUS_ACCEPTED.equals(status)) return ui.mint;
+        if (CaregiverInviteValidator.STATUS_PENDING.equals(status)) return ui.warningSurface;
+        if (CaregiverInviteValidator.STATUS_REJECTED.equals(status)
+                || CaregiverInviteValidator.STATUS_REVOKED.equals(status)) return ui.missedSurface;
+        return ui.neutralSurface;
+    }
+
+    private int inviteStatusFg(String status) {
+        if (CaregiverInviteValidator.STATUS_ACCEPTED.equals(status)) return ui.deepForest;
+        if (CaregiverInviteValidator.STATUS_PENDING.equals(status)) return ui.deepForest;
+        if (CaregiverInviteValidator.STATUS_REJECTED.equals(status)
+                || CaregiverInviteValidator.STATUS_REVOKED.equals(status)) return ui.error;
+        return ui.textSecondary;
     }
 
     private void shareWeeklySummary() {
@@ -2424,14 +3038,14 @@ public final class MainActivity extends Activity {
     private void removePrescriptionImage(MedicationEntity med) {
         new AlertDialog.Builder(this).setTitle("Remove linked image?")
                 .setMessage("This removes MEDORA’s link to the image. It does not delete the original file.")
-                .setNegativeButton("Keep image", null).setPositiveButton("Remove link", (dialog, which) -> io.execute(() -> {
+                .setNegativeButton("Keep image", null).setPositiveButton("Remove link", (dialog, which) -> runIo(() -> {
                     Uri uri = Uri.parse(med.prescriptionImageUri);
                     med.prescriptionImageUri = null;
                     med.updatedAtEpochMs = System.currentTimeMillis();
                     dao.updateMedication(med);
                     try { getContentResolver().releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
                     catch (SecurityException ignored) { }
-                    runOnUiThread(this::refreshData);
+                    postUi(this::refreshData);
                 })).show();
     }
 
@@ -2448,14 +3062,14 @@ public final class MainActivity extends Activity {
                         .setPositiveButton("OK", null).show();
                 return;
             }
-            io.execute(() -> {
+            runIo(() -> {
                 MedicationEntity current = dao.medication(med.medicationId);
                 if (current == null) return;
                 current.refillReminderAtEpochMs = at;
                 current.updatedAtEpochMs = System.currentTimeMillis();
                 dao.updateMedication(current);
-                com.medora.app.reminder.RefillReminderScheduler.schedule(this, current.medicationId, at);
-                runOnUiThread(() -> {
+                com.medora.app.reminder.RefillReminderScheduler.schedule(this, activeUid, current.medicationId, at);
+                postUi(() -> {
                     refreshData();
                     if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                         new AlertDialog.Builder(this).setTitle("Allow refill reminders?")
@@ -2474,14 +3088,14 @@ public final class MainActivity extends Activity {
 
     private void clearRefillReminder(MedicationEntity med) {
         new AlertDialog.Builder(this).setTitle("Remove refill reminder?").setMessage("The stock estimate will stay unchanged.")
-                .setNegativeButton("Keep reminder", null).setPositiveButton("Remove", (dialog, which) -> io.execute(() -> {
+                .setNegativeButton("Keep reminder", null).setPositiveButton("Remove", (dialog, which) -> runIo(() -> {
                     MedicationEntity current = dao.medication(med.medicationId);
                     if (current == null) return;
                     current.refillReminderAtEpochMs = null;
                     current.updatedAtEpochMs = System.currentTimeMillis();
                     dao.updateMedication(current);
-                    com.medora.app.reminder.RefillReminderScheduler.cancel(this, current.medicationId);
-                    runOnUiThread(this::refreshData);
+                    com.medora.app.reminder.RefillReminderScheduler.cancel(this, activeUid, current.medicationId);
+                    postUi(this::refreshData);
                 })).show();
     }
 
@@ -2889,7 +3503,7 @@ public final class MainActivity extends Activity {
         boolean reminders = remindersSwitch != null && remindersSwitch.isChecked();
         List<LocalTime> times = new ArrayList<>(formTimes);
         LocalDate start = formStart, end = formEnd;
-        io.execute(() -> {
+        runIo(() -> {
             MedicationEntity old = dao.medication(id);
             boolean needsNotificationPermission = Build.VERSION.SDK_INT >= 33
                     && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
@@ -2919,7 +3533,7 @@ public final class MainActivity extends Activity {
             if (old != null) {
                 for (DoseOccurrenceEntity existingOcc : dao.occurrencesForMedication(id)) {
                     if ("UNCONFIRMED".equals(existingOcc.status) && existingOcc.scheduledAtEpochMs >= now) {
-                        ReminderScheduler.cancel(getApplicationContext(), existingOcc.occurrenceId);
+                        ReminderScheduler.cancel(getApplicationContext(), activeUid, existingOcc.occurrenceId);
                     }
                 }
             }
@@ -2944,7 +3558,7 @@ public final class MainActivity extends Activity {
                         UUID.randomUUID().toString(), id, eventType,
                         stockValue - prev, stockValue, now, "Saved in medication form"));
             }
-            runOnUiThread(() -> {
+            postUi(() -> {
                 clearForm(); selectedMedicationId = id; detailsReturnScreen = "medicines"; screen = "details";
                 refreshData();
                 if (requestReminderPermission) requestReminderAccess();
@@ -3004,12 +3618,12 @@ public final class MainActivity extends Activity {
                         : "Future MEDORA reminders and scheduled doses will pause. Past records stay available. This does not change your prescription.",
                 med.paused ? "Resume in MEDORA" : "Pause in MEDORA", "Cancel", () -> {
                     long now = System.currentTimeMillis();
-                    io.execute(() -> {
+                    runIo(() -> {
                         LocalDate tomorrow = LocalDate.now().plusDays(1);
                         if (!med.paused) {
                             for (DoseOccurrenceEntity existingOcc : dao.occurrencesForMedication(med.medicationId)) {
                                 if ("UNCONFIRMED".equals(existingOcc.status) && existingOcc.scheduledAtEpochMs >= now) {
-                                    ReminderScheduler.cancel(getApplicationContext(), existingOcc.occurrenceId);
+                                    ReminderScheduler.cancel(getApplicationContext(), activeUid, existingOcc.occurrenceId);
                                 }
                             }
                             dao.pauseMedication(med.medicationId, now, LocalDate.now().toEpochDay());
@@ -3019,7 +3633,7 @@ public final class MainActivity extends Activity {
                             List<MedicationScheduleEntity> replacements = createRestoredSchedules(med, rows, tomorrow);
                             dao.resumeMedication(med.medicationId, replacements, now);
                         }
-                        selectedMedicationId = med.medicationId; refreshData();
+                        postUi(() -> { selectedMedicationId = med.medicationId; refreshData(); });
                     });
                 }, null);
     }
@@ -3027,29 +3641,29 @@ public final class MainActivity extends Activity {
     private void confirmArchive(MedicationEntity med) {
         showDesignDialog("Archive " + med.name + "?",
                 "Remove this medicine from your active MEDORA schedule and turn off future reminders. Your past dose records will be kept. This is not advice to stop treatment.",
-                "Archive in MEDORA", "Cancel", () -> io.execute(() -> {
+                "Archive in MEDORA", "Cancel", () -> runIo(() -> {
                     long now = System.currentTimeMillis();
                     for (DoseOccurrenceEntity existingOcc : dao.occurrencesForMedication(med.medicationId)) {
                         if ("UNCONFIRMED".equals(existingOcc.status) && existingOcc.scheduledAtEpochMs >= now) {
-                            ReminderScheduler.cancel(getApplicationContext(), existingOcc.occurrenceId);
+                            ReminderScheduler.cancel(getApplicationContext(), activeUid, existingOcc.occurrenceId);
                         }
                     }
-                    RefillReminderScheduler.cancel(getApplicationContext(), med.medicationId);
+                    RefillReminderScheduler.cancel(getApplicationContext(), activeUid, med.medicationId);
                     dao.archiveMedication(med.medicationId, now, LocalDate.now().toEpochDay());
-                    runOnUiThread(() -> { screen = "medicines"; refreshData(); });
+                    postUi(() -> { screen = "medicines"; refreshData(); });
                 }), null);
     }
 
     private void restore(MedicationEntity med) {
-        io.execute(() -> {
+        runIo(() -> {
             LocalDate archivedDay = med.archivedAtEpochMs == null ? LocalDate.now() : Instant.ofEpochMilli(med.archivedAtEpochMs).atZone(ZoneId.systemDefault()).toLocalDate();
             List<MedicationScheduleEntity> rows = dao.schedulesEndingOn(med.medicationId, archivedDay.toEpochDay());
             List<MedicationScheduleEntity> replacements = createRestoredSchedules(med, rows, LocalDate.now().plusDays(1));
             dao.restoreMedication(med.medicationId, replacements, System.currentTimeMillis());
             if (med.refillReminderAtEpochMs != null)
-                com.medora.app.reminder.RefillReminderScheduler.schedule(this, med.medicationId,
+                com.medora.app.reminder.RefillReminderScheduler.schedule(this, activeUid, med.medicationId,
                         Math.max(System.currentTimeMillis() + 1000L, med.refillReminderAtEpochMs));
-            runOnUiThread(() -> { screen = "medicines"; refreshData(); });
+            postUi(() -> { screen = "medicines"; refreshData(); });
         });
     }
 
@@ -3067,15 +3681,15 @@ public final class MainActivity extends Activity {
     }
 
     private void recordOutcome(DoseOccurrenceEntity row, DoseStatus status) {
-        io.execute(() -> {
+        runIo(() -> {
             int count = dao.recordOutcomeOnce(row.occurrenceId, status.name(), System.currentTimeMillis());
             if (count == 1) {
-                ReminderScheduler.cancel(getApplicationContext(), row.occurrenceId);
+                ReminderScheduler.cancel(getApplicationContext(), activeUid, row.occurrenceId);
                 if (status == DoseStatus.TAKEN) {
-                    StockAlertEvaluator.evaluateAfterDoseTaken(getApplicationContext(), row.occurrenceId);
+                    StockAlertEvaluator.evaluateAfterDoseTaken(getApplicationContext(), activeUid, row.occurrenceId);
                 }
             }
-            runOnUiThread(() -> {
+            postUi(() -> {
                 if (count == 1) confirmation(status);
                 else new AlertDialog.Builder(this).setMessage("This dose already has a recorded outcome.").setPositiveButton("OK", null).show();
                 refreshData();
@@ -3085,12 +3699,12 @@ public final class MainActivity extends Activity {
 
     private void snooze(DoseOccurrenceEntity row) {
         Instant until = Instant.now().plusSeconds(10 * 60L);
-        io.execute(() -> {
+        runIo(() -> {
             dao.setSnooze(row.occurrenceId, until.toEpochMilli());
             MedicationEntity med = dao.medication(row.medicationId);
             DoseOccurrenceEntity updated = dao.occurrence(row.occurrenceId);
-            if (med != null && updated != null) ReminderScheduler.schedule(getApplicationContext(), updated, med);
-            runOnUiThread(() -> {
+            if (med != null && updated != null) ReminderScheduler.schedule(getApplicationContext(), activeUid, updated, med);
+            postUi(() -> {
                 new AlertDialog.Builder(this).setTitle("Reminder snoozed")
                         .setMessage("MEDORA will remind you again in 10 minutes. This does not record a dose outcome.")
                         .setPositiveButton("OK", null).show();
@@ -3114,10 +3728,10 @@ public final class MainActivity extends Activity {
     }
 
     private void changeOutcome(DoseOccurrenceEntity row, DoseStatus updated) {
-        io.execute(() -> {
+        runIo(() -> {
             dao.changeRecordedOutcome(row.occurrenceId, updated.name(), System.currentTimeMillis());
-            ReminderScheduler.cancel(getApplicationContext(), row.occurrenceId);
-            runOnUiThread(() -> { screen = recordReturnScreen; selectedOccurrenceId = null; refreshData(); });
+            ReminderScheduler.cancel(getApplicationContext(), activeUid, row.occurrenceId);
+            postUi(() -> { screen = recordReturnScreen; selectedOccurrenceId = null; refreshData(); });
         });
     }
 
@@ -3546,5 +4160,22 @@ public final class MainActivity extends Activity {
         AdherenceSummary previousMonthSummary = emptySummary();
         int activeCount, pausedCount;
         static AdherenceSummary emptySummary() { return new AdherenceSummary(0,0,0,0); }
+    }
+
+    @RequiresApi(33)
+    private static final class BackApi33 {
+        static Object register(Activity activity, Runnable onBack) {
+            android.window.OnBackInvokedCallback callback = onBack::run;
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return callback;
+        }
+
+        static void unregister(Activity activity, Object token) {
+            if (token instanceof android.window.OnBackInvokedCallback) {
+                activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (android.window.OnBackInvokedCallback) token);
+            }
+        }
     }
 }

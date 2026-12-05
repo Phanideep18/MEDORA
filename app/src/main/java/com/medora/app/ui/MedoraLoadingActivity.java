@@ -17,10 +17,8 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.window.OnBackInvokedCallback;
-import android.window.OnBackInvokedDispatcher;
-
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import com.google.firebase.auth.FirebaseUser;
 import com.medora.app.MainActivity;
@@ -55,10 +53,7 @@ public final class MedoraLoadingActivity extends Activity {
     @Nullable private AnimatorSet pulseAnimator;
     private boolean initializing;
     private boolean navigated;
-    private boolean backCallbackRegistered;
-    private final OnBackInvokedCallback backCallback = () -> {
-        // Keep initialization uninterrupted; users can cancel only from the error recovery card.
-    };
+    @Nullable private Object backCallback;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -108,9 +103,9 @@ public final class MedoraLoadingActivity extends Activity {
         });
 
         if (Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
-            backCallbackRegistered = true;
+            backCallback = BackApi33.register(this, () -> {
+                // Keep initialization uninterrupted; users can cancel only from the error recovery card.
+            });
         }
 
         startHaloAnimation();
@@ -140,8 +135,9 @@ public final class MedoraLoadingActivity extends Activity {
             pulseAnimator.cancel();
             pulseAnimator = null;
         }
-        if (Build.VERSION.SDK_INT >= 33 && backCallbackRegistered) {
-            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            BackApi33.unregister(this, backCallback);
+            backCallback = null;
         }
         executor.shutdownNow();
     }
@@ -269,5 +265,22 @@ public final class MedoraLoadingActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @RequiresApi(33)
+    private static final class BackApi33 {
+        static Object register(Activity activity, Runnable onBack) {
+            android.window.OnBackInvokedCallback callback = onBack::run;
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return callback;
+        }
+
+        static void unregister(Activity activity, Object token) {
+            if (token instanceof android.window.OnBackInvokedCallback) {
+                activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (android.window.OnBackInvokedCallback) token);
+            }
+        }
     }
 }

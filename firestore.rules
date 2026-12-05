@@ -8,7 +8,31 @@ service cloud.firestore {
           && request.auth.token.email_verified == true;
     }
 
-    // Private owner backup only. Caregiver access must be added through a trusted backend.
+    function isVerifiedUser() {
+      return request.auth != null
+          && request.auth.token.email_verified == true
+          && request.auth.token.email != null;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function validAcceptedInviteForConnection(connectionId) {
+      let invPath = /databases/$(database)/documents/caregiver_invitations/$(request.resource.data.invitationId);
+      return connectionId == request.resource.data.patientUid + '_' + request.auth.uid
+          && request.resource.data.caregiverUid == request.auth.uid
+          && request.resource.data.patientUid is string
+          && request.resource.data.patientUid != request.auth.uid
+          && request.resource.data.invitationId is string
+          && exists(invPath)
+          && get(invPath).data.status == 'ACCEPTED'
+          && get(invPath).data.patientUid == request.resource.data.patientUid
+          && get(invPath).data.caregiverUid == request.auth.uid
+          && get(invPath).data.caregiverEmail == authEmail();
+    }
+
+    // Private owner backup only. Caregivers never get access to medication, schedule, or occurrence collections.
     match /users/{userId}/medications/{documentId} {
       allow read, create, update: if isVerifiedOwner(userId);
       allow delete: if false;
@@ -22,7 +46,117 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Deny every path that is not explicitly owned above.
+    // Caregiver invitations: created by patient, accepted/rejected only by matching verified caregiver email + bound UID.
+    match /caregiver_invitations/{invitationId} {
+      allow read: if isVerifiedUser() && (
+        resource.data.patientUid == request.auth.uid
+        || resource.data.caregiverUid == request.auth.uid
+        || (resource.data.caregiverEmail == authEmail()
+            && resource.data.status == 'PENDING')
+      );
+
+      allow create: if isVerifiedUser()
+          && request.resource.data.patientUid == request.auth.uid
+          && request.resource.data.patientEmail == authEmail()
+          && request.resource.data.caregiverUid == null
+          && request.resource.data.caregiverEmail is string
+          && request.resource.data.caregiverEmail != authEmail()
+          && request.resource.data.status == 'PENDING'
+          && request.resource.data.consentConfirmed == true
+          && request.resource.data.createdAtEpochMs is int
+          && request.resource.data.expiresAtEpochMs is int
+          && request.resource.data.expiresAtEpochMs > request.resource.data.createdAtEpochMs;
+
+      allow update: if isVerifiedUser() && (
+        // Caregiver accepts or rejects a pending invite addressed to their verified email (never self).
+        (resource.data.status == 'PENDING'
+          && resource.data.patientUid != request.auth.uid
+          && resource.data.caregiverEmail == authEmail()
+          && request.resource.data.patientUid == resource.data.patientUid
+          && request.resource.data.patientEmail == resource.data.patientEmail
+          && request.resource.data.caregiverEmail == resource.data.caregiverEmail
+          && request.resource.data.createdAtEpochMs == resource.data.createdAtEpochMs
+          && request.resource.data.expiresAtEpochMs == resource.data.expiresAtEpochMs
+          && request.resource.data.caregiverUid == request.auth.uid
+          && (
+            (request.resource.data.status == 'ACCEPTED'
+              && request.time.toMillis() <= resource.data.expiresAtEpochMs)
+            || request.resource.data.status == 'REJECTED'
+            || request.resource.data.status == 'EXPIRED'
+          ))
+        ||
+        // Patient cancels pending invite or revokes an accepted invite.
+        (resource.data.patientUid == request.auth.uid
+          && request.resource.data.patientUid == resource.data.patientUid
+          && request.resource.data.patientEmail == resource.data.patientEmail
+          && request.resource.data.caregiverEmail == resource.data.caregiverEmail
+          && request.resource.data.caregiverUid == resource.data.caregiverUid
+          && request.resource.data.createdAtEpochMs == resource.data.createdAtEpochMs
+          && resource.data.status in ['PENDING', 'ACCEPTED']
+          && request.resource.data.status == 'REVOKED')
+      );
+
+      allow delete: if false;
+    }
+
+    // Active caregiver connections: deterministic ID {patientUid}_{caregiverUid}, bound by verified UIDs.
+    match /caregiver_connections/{connectionId} {
+      allow read: if isVerifiedUser()
+          && (resource.data.patientUid == request.auth.uid
+              || resource.data.caregiverUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+          && request.resource.data.status == 'ACTIVE'
+          && validAcceptedInviteForConnection(connectionId);
+
+      allow update: if isVerifiedUser() && (
+        // Patient revokes active connection.
+        (resource.data.patientUid == request.auth.uid
+          && resource.data.status == 'ACTIVE'
+          && request.resource.data.status == 'REVOKED'
+          && request.resource.data.patientUid == resource.data.patientUid
+          && request.resource.data.caregiverUid == resource.data.caregiverUid)
+        ||
+        // Caregiver disconnects active connection.
+        (resource.data.caregiverUid == request.auth.uid
+          && resource.data.status == 'ACTIVE'
+          && request.resource.data.status == 'REVOKED'
+          && request.resource.data.patientUid == resource.data.patientUid
+          && request.resource.data.caregiverUid == resource.data.caregiverUid)
+        ||
+        // Caregiver reactivates a previously revoked connection using a new ACCEPTED invitation.
+        (resource.data.caregiverUid == request.auth.uid
+          && resource.data.status == 'REVOKED'
+          && request.resource.data.status == 'ACTIVE'
+          && request.resource.data.patientUid == resource.data.patientUid
+          && request.resource.data.caregiverUid == resource.data.caregiverUid
+          && validAcceptedInviteForConnection(connectionId))
+      );
+
+      allow delete: if false;
+    }
+
+    // Read-only weekly adherence summaries: written only by patient for an ACTIVE connection, read by bound caregiver UID only while ACTIVE.
+    match /caregiver_summaries/{connectionId} {
+      allow read: if isVerifiedUser() && (
+        resource.data.patientUid == request.auth.uid
+        || (resource.data.caregiverUid == request.auth.uid
+            && exists(/databases/$(database)/documents/caregiver_connections/$(connectionId))
+            && get(/databases/$(database)/documents/caregiver_connections/$(connectionId)).data.status == 'ACTIVE'
+            && get(/databases/$(database)/documents/caregiver_connections/$(connectionId)).data.caregiverUid == request.auth.uid)
+      );
+
+      allow create, update: if isVerifiedUser()
+          && request.resource.data.patientUid == request.auth.uid
+          && exists(/databases/$(database)/documents/caregiver_connections/$(connectionId))
+          && get(/databases/$(database)/documents/caregiver_connections/$(connectionId)).data.status == 'ACTIVE'
+          && get(/databases/$(database)/documents/caregiver_connections/$(connectionId)).data.patientUid == request.auth.uid
+          && request.resource.data.caregiverUid == get(/databases/$(database)/documents/caregiver_connections/$(connectionId)).data.caregiverUid;
+
+      allow delete: if isVerifiedUser() && resource.data.patientUid == request.auth.uid;
+    }
+
+    // Deny every path that is not explicitly owned or permitted above.
     match /{document=**} {
       allow read, write: if false;
     }

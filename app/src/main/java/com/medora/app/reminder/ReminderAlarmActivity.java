@@ -53,6 +53,7 @@ public final class ReminderAlarmActivity extends Activity {
     private static final long[] VIBRATION_PATTERN = {0L, 500L, 350L, 500L, 700L};
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private String activeUid;
     private String occurrenceId;
     private TextView promptView;
     private TextView timeView;
@@ -79,6 +80,12 @@ public final class ReminderAlarmActivity extends Activity {
             finish();
             return;
         }
+        String targetUid = getIntent().getStringExtra(ReminderScheduler.EXTRA_USER_UID);
+        if (targetUid != null && !targetUid.equals(user.getUid())) {
+            finish();
+            return;
+        }
+        activeUid = user.getUid();
 
         occurrenceId = getIntent().getStringExtra(ReminderReceiver.EXTRA_OCCURRENCE_ID);
         if (occurrenceId == null) {
@@ -188,8 +195,9 @@ public final class ReminderAlarmActivity extends Activity {
 
     private void loadDoseAndStartAlert() {
         final String targetId = occurrenceId;
+        final String uid = activeUid;
         io.execute(() -> {
-            MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext()).medicationDao();
+            MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext(), uid).medicationDao();
             DoseOccurrenceEntity dose = dao.occurrence(targetId);
             MedicationEntity med = dose == null ? null : dao.medication(dose.medicationId);
             runOnUiThread(() -> {
@@ -301,13 +309,14 @@ public final class ReminderAlarmActivity extends Activity {
         stopAlarmAudioAndVibration();
         clearNotification();
         final String targetId = occurrenceId;
+        final String uid = activeUid;
         io.execute(() -> {
-            MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext()).medicationDao();
+            MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext(), uid).medicationDao();
             int changed = dao.recordOutcomeOnce(targetId, status.name(), System.currentTimeMillis());
             if (changed == 1 && status == DoseStatus.TAKEN) {
-                StockAlertEvaluator.evaluateAfterDoseTaken(getApplicationContext(), targetId);
+                StockAlertEvaluator.evaluateAfterDoseTaken(getApplicationContext(), uid, targetId);
             }
-            ReminderScheduler.cancel(getApplicationContext(), targetId);
+            ReminderScheduler.cancel(getApplicationContext(), uid, targetId);
             sendBroadcast(new Intent(ReminderReceiver.ACTION_ALARM_FIRED).setPackage(getPackageName()));
             runOnUiThread(() -> {
                 Toast.makeText(this,
@@ -324,14 +333,15 @@ public final class ReminderAlarmActivity extends Activity {
         stopAlarmAudioAndVibration();
         clearNotification();
         final String targetId = occurrenceId;
+        final String uid = activeUid;
         final long until = Instant.now().plusSeconds(10 * 60L).toEpochMilli();
         io.execute(() -> {
-            MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext()).medicationDao();
+            MedicationDao dao = MedoraDatabaseProvider.get(getApplicationContext(), uid).medicationDao();
             dao.setSnooze(targetId, until);
             DoseOccurrenceEntity updated = dao.occurrence(targetId);
             MedicationEntity med = updated == null ? null : dao.medication(updated.medicationId);
             if (updated != null && med != null) {
-                ReminderScheduler.schedule(getApplicationContext(), updated, med);
+                ReminderScheduler.schedule(getApplicationContext(), uid, updated, med);
             }
             sendBroadcast(new Intent(ReminderReceiver.ACTION_ALARM_FIRED).setPackage(getPackageName()));
             runOnUiThread(() -> {
