@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="MedoraTheme" parent="Base.MedoraTheme">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="MedoraTheme.Loading" parent="Base.MedoraTheme.Loading">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="MedoraTheme.Alarm" parent="Base.MedoraTheme.Alarm">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
